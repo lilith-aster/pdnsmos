@@ -1,6 +1,13 @@
 mod duration;
 
-use std::{ffi::CString, io, net::IpAddr, os::fd::AsRawFd, ptr::NonNull};
+use std::{
+    ffi::{CStr, CString},
+    io,
+    mem::MaybeUninit,
+    net::IpAddr,
+    os::fd::AsRawFd,
+    ptr::NonNull,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_NETFILTER};
@@ -179,10 +186,13 @@ impl Set {
                 }
             }
             if let Some(ms) = timeout_ms {
-                // Expiration makes the kernel (6.10+) refresh an existing element's
+                // Expiration makes the kernel (6.12+) refresh an existing element's
                 // remaining lifetime; NLM_F_CREATE without NLM_F_EXCL turns the add
                 // into an update instead of failing with EEXIST.
-                for attr in [nftnl::NFTNL_SET_ELEM_TIMEOUT, nftnl::NFTNL_SET_ELEM_EXPIRATION] {
+                for attr in [
+                    nftnl::NFTNL_SET_ELEM_TIMEOUT,
+                    nftnl::NFTNL_SET_ELEM_EXPIRATION,
+                ] {
                     nftnl::nftnl_set_elem_set_u64(element, attr as u16, ms);
                 }
             }
@@ -295,8 +305,44 @@ impl Netlink {
 
 struct Connection {
     netlink: Netlink,
-    v4_timeout: Option<u64>,
-    v6_timeout: Option<u64>,
+}
+
+fn require_timeout_refresh() -> Result<()> {
+    let mut name = MaybeUninit::<libc::utsname>::uninit();
+    // SAFETY: uname fills the struct on success and release is NUL-terminated.
+    let name = unsafe {
+        if libc::uname(name.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        name.assume_init()
+    };
+    let release = unsafe { CStr::from_ptr(name.release.as_ptr()) }.to_str()?;
+    let mut version = release.split('.');
+    let major = version
+        .next()
+        .context("missing kernel major version")?
+        .parse::<u32>()?;
+    let minor = version
+        .next()
+        .context("missing kernel minor version")?
+        .parse::<u32>()?;
+    ensure!(
+        (major, minor) >= (6, 12),
+        "refreshing nftables element timeouts requires Linux 6.12 or newer, kernel is {release}"
+    );
+    Ok(())
+}
+
+fn validate_set_flags(flags: u32, timeout_ms: Option<u64>) -> Result<()> {
+    ensure!(
+        flags & libc::NFT_SET_INTERVAL as u32 == 0,
+        "interval nftables sets are unsupported"
+    );
+    ensure!(
+        timeout_ms.is_none() || flags & libc::NFT_SET_TIMEOUT as u32 != 0,
+        "target nftables set must have the timeout flag"
+    );
+    Ok(())
 }
 
 pub struct NftTarget {
@@ -328,18 +374,18 @@ impl NftTarget {
     }
 
     fn connect(&self) -> Result<Connection> {
+        if self.timeout_ms.is_some() {
+            require_timeout_refresh()?;
+        }
         let netlink = Netlink::open().context("opening netfilter netlink socket")?;
-        let v4_flags = self.v4.lookup(&netlink).context("looking up IPv4 set")?;
-        let v6_flags = self.v6.lookup(&netlink).context("looking up IPv6 set")?;
-        let timeout = |flags| {
-            self.timeout_ms
-                .filter(|_| flags & libc::NFT_SET_TIMEOUT as u32 != 0)
-        };
-        Ok(Connection {
-            netlink,
-            v4_timeout: timeout(v4_flags),
-            v6_timeout: timeout(v6_flags),
-        })
+        for (family, set) in [("IPv4", &self.v4), ("IPv6", &self.v6)] {
+            let flags = set
+                .lookup(&netlink)
+                .with_context(|| format!("looking up {family} set {:?}", set.name))?;
+            validate_set_flags(flags, self.timeout_ms)
+                .with_context(|| format!("validating {family} set {:?}", set.name))?;
+        }
+        Ok(Connection { netlink })
     }
 
     pub fn uses_comment(&self) -> bool {
@@ -396,9 +442,9 @@ impl NftTarget {
         batch.extend_from_slice(buffer.message());
         let mut seq = 2;
         self.v4
-            .append_elements(v4, conn.v4_timeout, &userdata, &mut batch, &mut seq)?;
+            .append_elements(v4, self.timeout_ms, &userdata, &mut batch, &mut seq)?;
         self.v6
-            .append_elements(v6, conn.v6_timeout, &userdata, &mut batch, &mut seq)?;
+            .append_elements(v6, self.timeout_ms, &userdata, &mut batch, &mut seq)?;
         unsafe { nftnl::nftnl_batch_end(buffer.0.as_mut_ptr().cast(), seq) };
         batch.extend_from_slice(buffer.message());
 
@@ -461,7 +507,7 @@ mod tests {
         assert!(target.run(addresses.clone(), b"example.test").is_err());
         assert!(!nft(&["list set inet pdnsmos_test v4"]).contains("192.0.2.1"));
         nft(&["delete set inet pdnsmos_test v6"]);
-        nft(&["add set inet pdnsmos_test v6 { type ipv6_addr; }"]);
+        nft(&["add set inet pdnsmos_test v6 { type ipv6_addr; flags timeout; timeout 2m; }"]);
 
         // An existing element close to expiry must get its full timeout back.
         nft(&["add element inet pdnsmos_test v4 { 192.0.2.1 timeout 1m30s expires 10s }"]);
@@ -473,7 +519,7 @@ mod tests {
         let v6 = nft(&["list set inet pdnsmos_test v6"]);
         assert!(v4.contains("192.0.2.1 timeout 1m30s"), "{v4}");
         assert!(v4.contains("192.0.2.65 timeout 1m30s"), "{v4}");
-        assert!(v6.contains("2001:db8::1 comment"), "{v6}");
+        assert!(v6.contains("2001:db8::1 timeout 1m30s"), "{v6}");
         assert!(v4.contains("comment \"example.test\""), "{v4}");
         assert!(v6.contains("comment \"example.test\""), "{v6}");
         nft(&["delete table inet pdnsmos_test"]);
