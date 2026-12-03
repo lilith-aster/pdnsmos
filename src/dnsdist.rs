@@ -205,22 +205,28 @@ impl Drop for Packet {
 }
 impl Packet {
     /// Create a new Packet from a DNSQuestion
-    pub fn new(q: DNSQuestion) -> Self {
+    pub fn new(q: DNSQuestion) -> Option<Self> {
+        if q.inner.is_null() {
+            return None;
+        }
         unsafe {
-            let header = dnsdist_ffi_dnsquestion_get_header(q.inner);
-            let len = dnsdist_ffi_dnsquestion_get_len(q.inner);
-
-            let mut pack = ptr::null_mut();
-            assert!(dnsdist_ffi_dnspacket_parse(
-                header.cast(),
-                len as usize,
-                &raw mut pack
-            ));
-            Self {
-                ptr: NonNull::new(pack).unwrap(),
-                base: header.cast(),
-                len: len as usize,
+            let len = dnsdist_ffi_dnsquestion_get_size(q.inner);
+            if !(12..=65535).contains(&len) {
+                return None;
             }
+            let base = dnsdist_ffi_dnsquestion_get_header(q.inner).cast::<u8>();
+            if base.is_null() {
+                return None;
+            }
+            let mut pack = ptr::null_mut();
+            if !dnsdist_ffi_dnspacket_parse(base.cast(), len, &raw mut pack) {
+                return None;
+            }
+            Some(Self {
+                ptr: NonNull::new(pack)?,
+                base,
+                len,
+            })
         }
     }
 
@@ -296,31 +302,6 @@ impl Packet {
         }
     }
 
-    pub fn parse_cname_record(&self, idx: usize) -> String {
-        let _len =
-            unsafe { dnsdist_ffi_dnspacket_get_record_content_length(self.ptr.as_ptr(), idx) };
-        let offset =
-            unsafe { dnsdist_ffi_dnspacket_get_record_content_offset(self.ptr.as_ptr(), idx) };
-        let mut buf = [0u8; 256];
-        let len = unsafe {
-            dnsdist_ffi_dnspacket_get_name_at_offset_raw(
-                self.base.cast(),
-                self.len,
-                offset as usize,
-                buf.as_mut_ptr().cast(),
-                255,
-            )
-        };
-        let mut idx = 0;
-        while buf[idx] != 0 {
-            let tmp = buf[idx];
-            buf[idx] = b'.';
-            idx += tmp as usize + 1;
-        }
-        assert_eq!(idx, len - 1);
-        str::from_utf8(&buf[0..idx]).unwrap().to_string()
-    }
-
     /// Iterator over all records in the packet
     pub fn records(&self) -> RecordIterator<'_> {
         RecordIterator {
@@ -384,13 +365,6 @@ impl<'a> Record<'a> {
 
     pub fn record_name(&self) -> &str {
         self.packet.get_record_name(self.index)
-    }
-
-    pub fn as_cname(&self) -> Option<String> {
-        if self.record_type() != QType::CNAME as u16 {
-            return None;
-        }
-        Some(self.packet.parse_cname_record(self.index))
     }
 
     pub fn as_ip(&self) -> Option<IpAddr> {
