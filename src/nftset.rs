@@ -25,8 +25,13 @@ const NFT_MSG_NEWSET: u16 = ((libc::NFNL_SUBSYS_NFTABLES << 8) | libc::NFT_MSG_N
 struct MessageBuffer([u8; MESSAGE_BUFFER_SIZE]);
 
 impl MessageBuffer {
-    fn new() -> Self {
-        Self([0; MESSAGE_BUFFER_SIZE])
+    fn new() -> Box<Self> {
+        let mut buffer = Box::<Self>::new_uninit();
+        // SAFETY: Self is an aligned byte array and zero is valid in every byte.
+        unsafe {
+            buffer.as_mut_ptr().write_bytes(0, 1);
+            buffer.assume_init()
+        }
     }
 
     fn message(&self) -> &[u8] {
@@ -109,28 +114,25 @@ impl SetName {
         timeout_ms: Option<u64>,
         userdata: &[u8],
         batch: &mut Vec<u8>,
-        seq: &mut u32,
+        buffer: &mut MessageBuffer,
+        seq: u32,
     ) -> Result<()> {
-        let mut buffer = MessageBuffer::new();
-        for addresses in addresses.chunks(ELEMENTS_PER_MESSAGE) {
-            let set = Set::named(self)?;
-            for key in addresses {
-                set.add(key, timeout_ms, userdata)?;
-            }
-            // SAFETY: the aligned buffer fits the bounded names and element list.
-            unsafe {
-                let header = nftnl::nftnl_nlmsg_build_hdr(
-                    buffer.0.as_mut_ptr().cast(),
-                    libc::NFT_MSG_NEWSETELEM as u16,
-                    self.family,
-                    (libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16,
-                    *seq,
-                );
-                nftnl::nftnl_set_elems_nlmsg_build_payload(header, set.0.as_ptr());
-            }
-            batch.extend_from_slice(buffer.message());
-            *seq += 1;
+        let set = Set::named(self)?;
+        for key in addresses {
+            set.add(key, timeout_ms, userdata)?;
         }
+        // SAFETY: the aligned buffer fits bounded names and at most 64 elements.
+        unsafe {
+            let header = nftnl::nftnl_nlmsg_build_hdr(
+                buffer.0.as_mut_ptr().cast(),
+                libc::NFT_MSG_NEWSETELEM as u16,
+                self.family,
+                (libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16,
+                seq,
+            );
+            nftnl::nftnl_set_elems_nlmsg_build_payload(header, set.0.as_ptr());
+        }
+        batch.extend_from_slice(buffer.message());
         Ok(())
     }
 }
@@ -411,6 +413,10 @@ impl NftTarget {
                 IpAddr::V6(ip) => v6.push(ip.octets()),
             }
         }
+        v4.sort_unstable();
+        v4.dedup();
+        v6.sort_unstable();
+        v6.dedup();
         if v4.is_empty() && v6.is_empty() {
             return Ok(());
         }
@@ -451,22 +457,53 @@ impl NftTarget {
 
         let mut batch = Vec::new();
         let mut buffer = MessageBuffer::new();
-        unsafe { nftnl::nftnl_batch_begin(buffer.0.as_mut_ptr().cast(), 1) };
-        batch.extend_from_slice(buffer.message());
-        let mut seq = 2;
-        self.v4
-            .append_elements(v4, self.timeout_ms, &userdata, &mut batch, &mut seq)?;
-        self.v6
-            .append_elements(v6, self.timeout_ms, &userdata, &mut batch, &mut seq)?;
-        unsafe { nftnl::nftnl_batch_end(buffer.0.as_mut_ptr().cast(), seq) };
-        batch.extend_from_slice(buffer.message());
+        let mut v4 = v4.chunks(ELEMENTS_PER_MESSAGE);
+        let mut v6 = v6.chunks(ELEMENTS_PER_MESSAGE);
+        // At most one bounded message per family in each datagram. Each
+        // transaction is atomic; a failed later batch leaves earlier batches installed.
+        loop {
+            let v4 = v4.next();
+            let v6 = v6.next();
+            if v4.is_none() && v6.is_none() {
+                return Ok(());
+            }
 
-        // Only element messages request ACKs. Older kernels do not ACK batch framing.
-        conn.netlink
-            .exchange(&batch, 2..seq, |_, _| {
-                bail!("unexpected reply to nftables element update")
-            })
-            .context("committing nftables set elements")
+            batch.clear();
+            unsafe { nftnl::nftnl_batch_begin(buffer.0.as_mut_ptr().cast(), 1) };
+            batch.extend_from_slice(buffer.message());
+            let mut seq = 2;
+            if let Some(keys) = v4 {
+                self.v4.append_elements(
+                    keys,
+                    self.timeout_ms,
+                    &userdata,
+                    &mut batch,
+                    &mut buffer,
+                    seq,
+                )?;
+                seq += 1;
+            }
+            if let Some(keys) = v6 {
+                self.v6.append_elements(
+                    keys,
+                    self.timeout_ms,
+                    &userdata,
+                    &mut batch,
+                    &mut buffer,
+                    seq,
+                )?;
+                seq += 1;
+            }
+            unsafe { nftnl::nftnl_batch_end(buffer.0.as_mut_ptr().cast(), seq) };
+            batch.extend_from_slice(buffer.message());
+
+            // Only element messages request ACKs. Older kernels do not ACK batch framing.
+            conn.netlink
+                .exchange(&batch, 2..seq, |_, _| {
+                    bail!("unexpected reply to nftables element update")
+                })
+                .context("committing nftables set elements")?;
+        }
     }
 }
 
@@ -541,12 +578,15 @@ mod tests {
     fn commits_both_families_and_recovers_from_a_rejected_batch() {
         nft(&["add table inet pdnsmos_test"]);
         nft(&["add set inet pdnsmos_test v4 { type ipv4_addr; flags timeout; timeout 2m; }"]);
-        nft(&["add set inet pdnsmos_test v6 { type ipv4_addr; }"]);
+        nft(&["add set inet pdnsmos_test v6 { type ipv4_addr; flags timeout; timeout 2m; }"]);
         let mut target =
             NftTarget::new("comment:1m30s:inet,pdnsmos_test,v4:inet,pdnsmos_test,v6").unwrap();
         let addresses = (1..=65)
             .map(|octet| IpAddr::from([192, 0, 2, octet]))
-            .chain(["2001:db8::1".parse().unwrap()]);
+            .chain([
+                IpAddr::from([192, 0, 2, 65]),
+                "2001:db8::1".parse().unwrap(),
+            ]);
 
         assert!(target.run(addresses.clone(), b"example.test").is_err());
         assert!(!nft(&["list set inet pdnsmos_test v4"]).contains("192.0.2.1"));
