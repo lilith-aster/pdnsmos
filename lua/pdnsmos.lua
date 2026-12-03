@@ -93,20 +93,30 @@ if IsFFIEnv == nil then
                 "/geoip/" .. path)))
     end
     local nftsetCapabilityRequested = false
-    local nftsetLib
-    M.NftsetResponseAction = function(expr, continueProcessing, ipRule, include)
-        if nftsetLib == nil then
+    local lib
+    local function getLibrary()
+        if lib == nil then
             local ffi = require("ffi")
             ffi.cdef([[
                 void *ruder_load_nftset_target(const char *expr);
                 void ruder_free_nftset_target(void *nftset_target);
+                bool ruder_reload_rules(void);
             ]])
-            nftsetLib = ffi.load("/app/c/libpdnsmos.so")
+            lib = ffi.load("/app/c/libpdnsmos.so")
         end
+        return lib
+    end
+
+    function M.ReloadRules()
+        return getLibrary().ruder_reload_rules()
+    end
+
+    M.NftsetResponseAction = function(expr, continueProcessing, ipRule, include)
+        local lib = getLibrary()
         -- Per-thread closures are initialized lazily. Validate syntax now.
-        local target = nftsetLib.ruder_load_nftset_target(expr)
+        local target = lib.ruder_load_nftset_target(expr)
         if target == nil then error("invalid nftset target: " .. expr) end
-        nftsetLib.ruder_free_nftset_target(target)
+        lib.ruder_free_nftset_target(target)
         if not nftsetCapabilityRequested then
             addCapabilitiesToRetain("CAP_NET_ADMIN")
             nftsetCapabilityRequested = true
@@ -137,8 +147,10 @@ else
         void my_dnsdist_ffi_action(dnsdist_ffi_dnsquestion_t* ptr);
         bool ruder_reject_public_response(dnsdist_ffi_dnsresponse_t* ptr);
         void *ruder_load_site_rule(const char *path);
+        void ruder_free_site_rule(void *rule);
         bool ruder_match_query_for_site_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
         void *ruder_load_ip_rule(const char *path);
+        void ruder_free_ip_rule(void *rule);
         bool ruder_match_query_for_ip_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
         void *ruder_load_nftset_target(const char *expr);
         void ruder_free_nftset_target(void *nftset_target);
@@ -169,7 +181,8 @@ else
 
     M.GeoSiteRule = function(path)
         local ruleset = lib.ruder_load_site_rule(path)
-        if ruleset == ffi.NULL then error("cannot buconst char *ild ruleset") end
+        if ruleset == nil then error("cannot load site ruleset " .. path) end
+        ffi.gc(ruleset, lib.ruder_free_site_rule)
         return function(ptr)
             return lib.ruder_match_query_for_site_rule(ptr, ruleset)
         end
@@ -177,7 +190,8 @@ else
 
     M.GeoIPRule = function(path)
         local ruleset = lib.ruder_load_ip_rule(path)
-        if ruleset == ffi.NULL then error("cannot build ruleset") end
+        if ruleset == nil then error("cannot load IP ruleset " .. path) end
+        ffi.gc(ruleset, lib.ruder_free_ip_rule)
         return function(ptr)
             return lib.ruder_match_query_for_ip_rule(ptr, ruleset)
         end
@@ -192,6 +206,7 @@ else
         if ipRule then
             ruleset = lib.ruder_load_ip_rule(ipRule)
             if ruleset == nil then error("cannot load IP ruleset " .. ipRule) end
+            ffi.gc(ruleset, lib.ruder_free_ip_rule)
         end
         return function(ptr)
             if lib.ruder_commit_to_nftset(ptr, target, ruleset, not not include) then

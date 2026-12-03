@@ -33,3 +33,9 @@ Give the container `--cap-add=NET_ADMIN` for nftables writes in its network
 namespace and keep `NET_BIND_SERVICE` available if binding port 53 requires it.
 The root launcher uses `SETUID`, `SETGID` and `SETPCAP` to switch users and
 apply the capability set.
+
+To reload active GeoSite and GeoIP files after replacing them, run
+`tostring(require("pdnsmos").ReloadRules())` in the dnsdist control console. A file that
+fails to load keeps its previous rules and is reported in the log. Existing
+cached DNS answers age out normally. Clear the affected dnsdist pool caches
+if the new rules should apply immediately to every upstream lookup.

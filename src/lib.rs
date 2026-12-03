@@ -4,9 +4,9 @@ use std::{
     fs::File,
     io::BufReader,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
-    sync::Mutex,
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
 use crate::{
@@ -24,59 +24,116 @@ fn ffi_guard<T>(fallback: T, run: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(run)).unwrap_or(fallback)
 }
 
-static LOADED_GEOSITE: Mutex<BTreeMap<PathBuf, &'static DomainMatcher>> =
-    Mutex::new(BTreeMap::new());
+type Rule<T> = RwLock<Arc<T>>;
+type RuleCache<T> = Mutex<BTreeMap<PathBuf, Weak<Rule<T>>>>;
+type Parser<T> = fn(BufReader<File>) -> anyhow::Result<T>;
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_load_site_rule(path: *const c_char) -> *const DomainMatcher {
+static LOADED_GEOSITE: RuleCache<DomainMatcher> = Mutex::new(BTreeMap::new());
+static LOADED_IP: RuleCache<IpMatcher> = Mutex::new(BTreeMap::new());
+
+fn read_rule<T>(path: &Path, parse: Parser<T>) -> anyhow::Result<T> {
+    parse(BufReader::new(File::open(path)?))
+}
+
+fn load_rule<T>(cache: &RuleCache<T>, path: &Path, parse: Parser<T>) -> Option<Arc<Rule<T>>> {
+    if let Some(rule) = cache.lock().ok()?.get(path).and_then(Weak::upgrade) {
+        return Some(rule);
+    }
+    let parsed = read_rule(path, parse)
+        .inspect_err(|err| eprintln!("Failed to load {}: {err:#}", path.display()))
+        .ok()?;
+    let mut cache = cache.lock().ok()?;
+    cache.retain(|_, entry| entry.strong_count() != 0);
+    let entry = cache.entry(path.to_path_buf()).or_default();
+    if let Some(rule) = entry.upgrade() {
+        return Some(rule);
+    }
+    let rule = Arc::new(RwLock::new(Arc::new(parsed)));
+    *entry = Arc::downgrade(&rule);
+    Some(rule)
+}
+
+fn reload_rules<T>(cache: &RuleCache<T>, parse: Parser<T>) -> bool {
+    let entries = match cache.lock() {
+        Ok(cache) => cache
+            .iter()
+            .filter_map(|(path, rule)| Some((path.clone(), rule.upgrade()?)))
+            .collect::<Vec<_>>(),
+        Err(_) => return false,
+    };
+
+    let mut success = true;
+    for (path, rule) in entries {
+        match read_rule(&path, parse) {
+            Ok(parsed) => match rule.write() {
+                Ok(mut current) => *current = Arc::new(parsed),
+                Err(_) => success = false,
+            },
+            Err(err) => {
+                eprintln!("Failed to reload {}: {err:#}", path.display());
+                success = false;
+            }
+        }
+    }
+    success
+}
+
+unsafe fn load_rule_handle<T>(
+    cache: &RuleCache<T>,
+    path: *const c_char,
+    parse: Parser<T>,
+) -> *const Rule<T> {
     ffi_guard(ptr::null(), || {
         if path.is_null() {
             return ptr::null();
         }
-        let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str().map(PathBuf::from) else {
+        let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str() else {
             return ptr::null();
         };
-        let Ok(mut cache) = LOADED_GEOSITE.lock() else {
-            return ptr::null();
-        };
-        if let Some(r) = cache.get(&path) {
-            return ptr::from_ref(*r);
+        load_rule(cache, Path::new(path), parse).map_or(ptr::null(), Arc::into_raw)
+    })
+}
+
+unsafe fn release_rule_handle<T>(rule: *const Rule<T>) {
+    ffi_guard((), || {
+        if !rule.is_null() {
+            drop(unsafe { Arc::from_raw(rule) });
         }
-        let Ok(file) = File::options()
-            .read(true)
-            .create(false)
-            .write(false)
-            .open(&path)
-            .inspect_err(|err| {
-                eprintln!(
-                    "File {} cannot be open with error {err}",
-                    path.as_os_str().to_str().unwrap_or("?")
-                );
-            })
-        else {
-            return ptr::null();
-        };
-        let Ok(r) = DomainMatcher::from_reader(BufReader::new(file)).inspect_err(|err| {
-            eprintln!(
-                "File {} cannot be parse with error {err}",
-                path.as_os_str().to_str().unwrap_or("?")
-            );
-        }) else {
-            return ptr::null();
-        };
-        let r = Box::leak(Box::new(r));
-        cache.insert(path, r);
-        r
     })
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn ruder_reload_rules() -> bool {
+    ffi_guard(false, || {
+        let site = reload_rules(&LOADED_GEOSITE, DomainMatcher::from_reader);
+        let ip = reload_rules(&LOADED_IP, IpMatcher::from_reader);
+        site && ip
+    })
+}
+
+/// # Safety
+/// If non-null, the path must be a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ruder_load_site_rule(path: *const c_char) -> *const Rule<DomainMatcher> {
+    unsafe { load_rule_handle(&LOADED_GEOSITE, path, DomainMatcher::from_reader) }
+}
+
+/// # Safety
+/// A non-null handle must be owned and returned by `ruder_load_site_rule`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ruder_free_site_rule(rule: *const Rule<DomainMatcher>) {
+    unsafe { release_rule_handle(rule) };
+}
+
+/// # Safety
+/// Non-null arguments must be a live question and a live site rule handle.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_match_query_for_site_rule(
     q: DNSQuestion,
-    rule: *const DomainMatcher,
+    rule: *const Rule<DomainMatcher>,
 ) -> bool {
     ffi_guard(false, || {
-        let Some(rule) = (unsafe { rule.as_ref() }) else {
+        let Some(rule) = unsafe { rule.as_ref() }.and_then(|rule| rule.read().ok()) else {
             return false;
         };
         q.get_qname_full()
@@ -84,65 +141,35 @@ pub unsafe extern "C" fn ruder_match_query_for_site_rule(
     })
 }
 
-static LOADED_IP: Mutex<BTreeMap<PathBuf, &'static IpMatcher>> = Mutex::new(BTreeMap::new());
-
+/// # Safety
+/// If non-null, the path must be a valid NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_load_ip_rule(path: *const c_char) -> *const IpMatcher {
-    ffi_guard(ptr::null(), || {
-        if path.is_null() {
-            return ptr::null();
-        }
-        let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str().map(PathBuf::from) else {
-            return ptr::null();
-        };
-        let Ok(mut cache) = LOADED_IP.lock() else {
-            return ptr::null();
-        };
-        if let Some(r) = cache.get(&path) {
-            return ptr::from_ref(*r);
-        }
-        let Ok(file) = File::options()
-            .read(true)
-            .create(false)
-            .write(false)
-            .open(&path)
-            .inspect_err(|err| {
-                eprintln!(
-                    "File {} cannot be open with error {err}",
-                    path.as_os_str().to_str().unwrap_or("?")
-                );
-            })
-        else {
-            return ptr::null();
-        };
-        let Ok(r) = IpMatcher::from_reader(BufReader::new(file)).inspect_err(|err| {
-            eprintln!(
-                "File {} cannot be parse with error {err}",
-                path.as_os_str().to_str().unwrap_or("?")
-            );
-        }) else {
-            return ptr::null();
-        };
-        let r = Box::leak(Box::new(r));
-        cache.insert(path, r);
-        r
-    })
+pub unsafe extern "C" fn ruder_load_ip_rule(path: *const c_char) -> *const Rule<IpMatcher> {
+    unsafe { load_rule_handle(&LOADED_IP, path, IpMatcher::from_reader) }
 }
 
+/// # Safety
+/// A non-null handle must be owned and returned by `ruder_load_ip_rule`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ruder_free_ip_rule(rule: *const Rule<IpMatcher>) {
+    unsafe { release_rule_handle(rule) };
+}
+
+/// # Safety
+/// Non-null arguments must be a live DNS handle and a live IP rule handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_match_query_for_ip_rule(
     q: DNSQuestion,
-    rule: *const IpMatcher,
+    rule: *const Rule<IpMatcher>,
 ) -> bool {
     ffi_guard(false, || {
-        let Some(rule) = (unsafe { rule.as_ref() }) else {
+        let Some(rule) = unsafe { rule.as_ref() }.and_then(|rule| rule.read().ok()) else {
             return false;
         };
         let Some(pack) = Packet::new(&q) else {
             return false;
         };
-        let matches = pack.answer_addresses().any(|ip| rule.matches(ip));
-        matches
+        pack.answer_addresses().any(|ip| rule.matches(ip))
     })
 }
 
@@ -198,7 +225,7 @@ pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut Mutex<NftTarget>)
 pub unsafe extern "C" fn ruder_commit_to_nftset(
     response: DNSResponse,
     target: *const Mutex<NftTarget>,
-    rule: *const IpMatcher,
+    rule: *const Rule<IpMatcher>,
     include: bool,
 ) -> bool {
     ffi_guard(true, || {
@@ -214,10 +241,17 @@ pub unsafe extern "C" fn ruder_commit_to_nftset(
         let Some(pack) = Packet::new(&q) else {
             return false;
         };
-        let rule = unsafe { rule.as_ref() };
-        let addresses = pack
-            .answer_addresses()
-            .filter(|ip| rule.is_none_or(|rule| rule.matches(*ip) == include));
+        let rule = match unsafe { rule.as_ref() } {
+            Some(rule) => match rule.read() {
+                Ok(rule) => Some(Arc::clone(&rule)),
+                Err(_) => return true,
+            },
+            None => None,
+        };
+        let addresses = pack.answer_addresses().filter(|ip| {
+            rule.as_deref()
+                .is_none_or(|rule| rule.matches(*ip) == include)
+        });
         target
             .run(addresses, comment)
             .inspect_err(|err| eprintln!("Failed to commit to nftset: {err:#}"))
