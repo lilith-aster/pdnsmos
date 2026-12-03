@@ -60,10 +60,13 @@ local function newSpoofServiceRule(rule, ip4, ip6)
 		table.insert(tys, QTypeRule(DNSQType.AAAA))
 		table.insert(ips, ip6)
 	end
-	return {
-		{ "Spoof " .. name, rule, SpoofAction(ips) },
-		{ "Spoof " .. name .. " Guarder",
-			AndRule({ rule, trivialQueryFilter }),
+	local rules = {}
+	if #ips > 0 then
+		table.insert(rules, { "Spoof " .. name, AndRule({ rule, OrRule(tys) }), SpoofAction(ips) })
+	end
+	table.insert(rules, {
+		"Spoof " .. name .. " NODATA",
+			rule,
 			NegativeAndSOAAction(false,
 				".", 60, "invalid.", "invalid.", 1, 3600, 600, 86400, 60,
 				{
@@ -71,8 +74,8 @@ local function newSpoofServiceRule(rule, ip4, ip6)
 					soaInAuthoritySection = true,
 				}
 			)
-		}
-	}
+	})
+	return rules
 end
 local function newGeositePoolRule(geoclass, pool)
 	local rule = AllRule()
@@ -166,6 +169,7 @@ end
 if remoteLogger then
 	addAction(AllRule(), RemoteLogAction(remoteLogger, nil, remoteLoggerOptions, {}), { name = "Log Request" })
 end
+applyRules(addAction, spoofServiceRules)
 applyRules(addAction, {
 	{ "Set Default ECS 1", AllRule(), SetECSOverrideAction(false) },
 	settings.ecs4 and settings.ecs6 and
@@ -175,7 +179,6 @@ applyRules(addAction, {
 	{ "Route Non Trivial Query", NotRule(trivialQueryFilter), PoolAction("default") },
 	{ "Set Restartable", AllRule(), PDNSMOS.SetRestartableAction() },
 })
-applyRules(addAction, spoofServiceRules)
 applyRules(addAction, {
 	geositeRules,
 	makeForInPoolRule(function(pool)
