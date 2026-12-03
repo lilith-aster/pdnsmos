@@ -101,27 +101,19 @@ pub struct DNSQuestion {
     inner: *mut ffi::dnsdist_ffi_dnsquestion_t,
 }
 impl DNSQuestion {
-    pub fn get_qname_full(&self) -> String {
-        String::from_utf8(self.get_qname_dotted())
-            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
+    pub fn get_qname_full(&self) -> Option<String> {
+        if self.inner.is_null() {
+            return None;
+        }
+        let mut name = ptr::null();
+        let mut len = 0;
+        unsafe { dnsdist_ffi_dnsquestion_get_qname_raw(self.inner, &raw mut name, &raw mut len) };
+        if name.is_null() || !(1..=255).contains(&len) {
+            return None;
+        }
+        dotted_name(unsafe { slice::from_raw_parts(name.cast(), len) })
     }
 
-    pub fn get_qname_dotted(&self) -> Vec<u8> {
-        let mut ptr = ptr::null();
-        let mut len = 0;
-        unsafe { dnsdist_ffi_dnsquestion_get_qname_raw(self.inner, &raw mut ptr, &raw mut len) };
-        let mut vec = Vec::new();
-        vec.extend_from_slice(unsafe { slice::from_raw_parts(ptr.cast(), len) });
-        let mut idx = 0;
-        while vec[idx] != 0 {
-            let tmp = vec[idx];
-            vec[idx] = b'.';
-            idx += tmp as usize + 1;
-        }
-        assert_eq!(idx, len - 1);
-        assert_eq!(vec.pop(), Some(b'\0'));
-        vec
-    }
     pub fn roll_tags(&mut self, a: *const i8, b: *const i8, c: *const i8) {
         if self.inner.is_null() {
             return;
@@ -150,6 +142,53 @@ impl DNSQuestion {
                 }
             }
         }
+    }
+}
+
+/// Convert an uncompressed wire name to a dotted name. Decimal escapes keep
+/// literal dots in labels distinct from separators, including in suffix rules.
+fn dotted_name(mut wire: &[u8]) -> Option<String> {
+    let mut name = String::with_capacity(wire.len());
+    loop {
+        let (&len, rest) = wire.split_first()?;
+        match len {
+            0 => return rest.is_empty().then_some(name),
+            1..=63 => {
+                let (label, remainder) = rest.split_at_checked(len as usize)?;
+                if !name.is_empty() {
+                    name.push('.');
+                }
+                for &byte in label {
+                    match byte {
+                        b'!'..=b'~' if byte != b'.' && byte != b'\\' => name.push(char::from(byte)),
+                        _ => {
+                            name.push('\\');
+                            name.push(char::from(b'0' + byte / 100));
+                            name.push(char::from(b'0' + byte / 10 % 10));
+                            name.push(char::from(b'0' + byte % 10));
+                        }
+                    }
+                }
+                wire = remainder;
+            }
+            _ => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dotted_name;
+
+    #[test]
+    fn handles_root_and_escapes_bytes_inside_labels() {
+        assert_eq!(dotted_name(&[0]).as_deref(), Some(""));
+        assert_eq!(
+            dotted_name(b"\x03a.b\x01\0\0").as_deref(),
+            Some(r"a\046b.\000")
+        );
+        assert!(dotted_name(b"\x03ab").is_none());
+        assert!(dotted_name(&[0, 0]).is_none());
     }
 }
 

@@ -65,7 +65,8 @@ pub unsafe extern "C" fn ruder_match_query_for_site_rule(
     rule: *const DomainMatcher,
 ) -> bool {
     let rule: &'static _ = unsafe { &*rule };
-    rule.match_domain(&q.get_qname_full())
+    q.get_qname_full()
+        .is_some_and(|name| rule.match_domain(&name))
 }
 
 static LOADED_IP: Mutex<BTreeMap<PathBuf, &'static IpMatcher>> = Mutex::new(BTreeMap::new());
@@ -147,11 +148,8 @@ pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut NftTarget) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_commit_to_nftset(q: DNSQuestion, target: *mut NftTarget) -> bool {
     let target = unsafe { &mut *target };
-    let name = target.uses_comment().then(|| q.get_qname_dotted());
-    let comment = name
-        .as_deref()
-        .and_then(|name| name.strip_prefix(b"."))
-        .unwrap_or_default();
+    let name = target.uses_comment().then(|| q.get_qname_full()).flatten();
+    let comment = name.as_deref().unwrap_or_default().as_bytes();
     let pack = Packet::new(q);
     target
         .run(pack.records().filter_map(|record| record.as_ip()), comment)
