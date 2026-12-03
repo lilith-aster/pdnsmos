@@ -11,7 +11,7 @@ mod ffi {
 }
 use std::{
     ffi::{CStr, CString},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     ptr::{self, NonNull},
     slice,
 };
@@ -119,19 +119,39 @@ fn dotted_name(mut wire: &[u8]) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::dotted_name;
-
-    #[test]
-    fn handles_root_and_escapes_bytes_inside_labels() {
-        assert_eq!(dotted_name(&[0]).as_deref(), Some(""));
-        assert_eq!(
-            dotted_name(b"\x03a.b\x01\0\0").as_deref(),
-            Some(r"a\046b.\000")
-        );
-        assert!(dotted_name(b"\x03ab").is_none());
-        assert!(dotted_name(&[0, 0]).is_none());
+/// Addresses unsuitable for a public resolver's answer, including the most
+/// common special-purpose ranges and IPv4-mapped equivalents.
+pub fn is_public_address(ip: IpAddr) -> bool {
+    fn public_v4(ip: Ipv4Addr) -> bool {
+        let [a, b, c, d] = ip.octets();
+        !matches!(
+            (a, b, c, d),
+            (0 | 10 | 127 | 224..=255, _, _, _)
+                | (100, 64..=127, _, _)
+                | (169, 254, _, _)
+                | (172, 16..=31, _, _)
+                | (192, 0, 0, 0..=8 | 11..=255)
+                | (192, 0, 2, _)
+                | (192, 88, 99, _)
+                | (192, 168, _, _)
+                | (198, 18..=19, _, _)
+                | (198, 51, 100, _)
+                | (203, 0, 113, _)
+        )
+    }
+    match ip {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
+            || {
+                let [first, second, ..] = ip.segments();
+                matches!(first, 0x2000..=0x3fff)
+                    && !matches!(
+                        (first, second),
+                        (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0x0fff)
+                    )
+            },
+            public_v4,
+        ),
     }
 }
 
@@ -198,5 +218,38 @@ impl<'q> Packet<'q> {
             dnsdist_ffi_dnspacket_get_records_count_in_section(self.ptr.as_ptr(), SELECTION_ANSWER)
         };
         (0..usize::from(count)).filter_map(|index| self.address(index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dotted_name, is_public_address};
+
+    #[test]
+    fn public_answer_filter_covers_both_address_families() {
+        for ip in [
+            "127.0.0.1",
+            "100.64.1.2",
+            "192.168.1.2",
+            "::ffff:10.1.2.3",
+            "fe80::1",
+            "2001:db8::1",
+        ] {
+            assert!(!is_public_address(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "192.0.0.9", "2606:4700::1111"] {
+            assert!(is_public_address(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn handles_root_and_escapes_bytes_inside_labels() {
+        assert_eq!(dotted_name(&[0]).as_deref(), Some(""));
+        assert_eq!(
+            dotted_name(b"\x03a.b\x01\0\0").as_deref(),
+            Some(r"a\046b.\000")
+        );
+        assert!(dotted_name(b"\x03ab").is_none());
+        assert!(dotted_name(&[0, 0]).is_none());
     }
 }

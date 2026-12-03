@@ -1,17 +1,10 @@
 local pdnsmos = require("pdnsmos")
 pdnsmos.ConfigureListeners()
 
-newServer({ address = "1.1.1.1:53", name = "cloudflare", pool = "default", healthCheckMode = "lazy" })
-newServer({ address = "223.5.5.5:53", name = "alidns", pool = "cn", healthCheckMode = "lazy" })
-newServer({ address = "8.8.8.8:53", name = "google", pool = "un", healthCheckMode = "lazy" })
-newServer({
-	address = "8.8.8.8:53",
-	-- address = "223.5.5.5:53",
-	name = "google_cn",
-	-- useClientSubnet = true, -- How to send custom ECS?
-	pool = "uncn",
-	healthCheckMode = "lazy",
-})
+pdnsmos.AddPublicUpstream("1.1.1.1:443", "cloudflare-dns.com", "cloudflare", "default")
+pdnsmos.AddPublicUpstream("223.5.5.5:443", "dns.alidns.com", "alidns", "cn")
+pdnsmos.AddPublicUpstream("8.8.8.8:443", "dns.google", "google", "un")
+pdnsmos.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", false)
 
 for _, pool in ipairs({ "default", "cn", "un", "uncn" }) do
 	getPool(pool):setCache(newPacketCache(
@@ -21,7 +14,10 @@ for _, pool in ipairs({ "default", "cn", "un", "uncn" }) do
 end
 
 -- addAction(AllRule(), LogAction(""))
--- addResponseAction(AllRule(), LogResponseAction(""))
+-- local publicResponseFilter = pdnsmos.PublicResponseFilter()
+addResponseAction(AllRule(), publicResponseFilter)
+addCacheHitResponseAction(AllRule(), publicResponseFilter)
+addResponseAction(AllRule(), LogResponseAction(""))
 
 local TrivalQuery = function()
 	return AndRule({

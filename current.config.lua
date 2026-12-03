@@ -4,17 +4,11 @@ setECSOverride(true)
 
 POOLS = { "default", "cn", "un", "uncn" }
 
-newServer({ address = "1.1.1.1:53", name = "cloudflare", pool = "default", healthCheckMode = "lazy" })
-newServer({ address = "223.5.5.5:53", name = "alidns", pool = "cn", healthCheckMode = "lazy" })
-newServer({ address = "8.8.8.8:53", name = "google", pool = "un", healthCheckMode = "lazy" })
-newServer({
-	address = "8.8.8.8:53",
-	-- address = "223.5.5.5:53",
-	name = "google_cn",
-	useClientSubnet = true,
-	pool = "uncn",
-	healthCheckMode = "lazy",
-})
+PDNSMOS.AddPublicUpstream("1.1.1.1:443", "cloudflare-dns.com", "cloudflare", "default")
+PDNSMOS.AddPublicUpstream("223.5.5.5:443", "dns.alidns.com", "alidns", "cn")
+PDNSMOS.AddPublicUpstream("8.8.8.8:443", "dns.google", "google", "un")
+PDNSMOS.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", true)
+
 -- .local -> avahi bridge (/config/user-data/mdns-hosts/mdns-dns-bridge), not in POOLS: no shared cache
 newServer({ address = "127.0.0.1:5300", name = "mdns", pool = "mdns", healthCheckMode = "lazy" })
 
@@ -185,6 +179,9 @@ applyRules(addAction, {
 		return { "Apply Pool Tag " .. pool, TagRule("pool", pool), PoolAction(pool) }
 	end)
 })
+local publicResponseFilter = PDNSMOS.PublicResponseFilter()
+addResponseAction(NotRule(mdnsRule), publicResponseFilter, { name = "Filter public answers" })
+addCacheHitResponseAction(NotRule(mdnsRule), publicResponseFilter, { name = "Filter cached public answers" })
 applyRules(addResponseAction, {
 	geoipTransRules,
 	markIpsetRules,

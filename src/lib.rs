@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    dnsdist::{DNSQuestion, DNSResponse, Packet},
+    dnsdist::{DNSQuestion, DNSResponse, Packet, is_public_address},
     domain::DomainMatcher,
     ip::IpMatcher,
     nftset::NftTarget,
@@ -143,6 +143,20 @@ pub unsafe extern "C" fn ruder_match_query_for_ip_rule(
         };
         let matches = pack.answer_addresses().any(|ip| rule.matches(ip));
         matches
+    })
+}
+
+/// # Safety
+/// A non-null pointer must refer to the live response provided by dnsdist.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ruder_reject_public_response(response: DNSResponse) -> bool {
+    ffi_guard(true, || {
+        let q = response.question_view();
+        let Some(packet) = Packet::new(&q) else {
+            return true;
+        };
+        let mut addresses = packet.answer_addresses();
+        addresses.any(|ip| !is_public_address(ip))
     })
 }
 

@@ -45,6 +45,24 @@ if IsFFIEnv == nil then
         end
     end
 
+    function M.AddPublicUpstream(address, hostname, name, pool, useECS)
+        newServer({
+            address = address,
+            subjectName = hostname,
+            name = name,
+            pool = pool,
+            useClientSubnet = not not useECS,
+            tls = "openssl",
+            validateCertificates = true,
+            dohPath = "/dns-query",
+            healthCheckMode = "lazy",
+        })
+    end
+
+    M.PublicResponseFilter = function()
+        return LuaFFIPerThreadResponseAction(wrapper("PublicResponseFilter()"))
+    end
+
     M.SetRestartableAction = function()
         return LuaFFIPerThreadAction(wrapper("SetRestartableAction()"))
     end
@@ -91,6 +109,7 @@ else
     ffi.cdef([[
         bool dnsdist_ffi_dnsquestion_set_restartable(dnsdist_ffi_dnsquestion_t* ptr);
         void my_dnsdist_ffi_action(dnsdist_ffi_dnsquestion_t* ptr);
+        bool ruder_reject_public_response(dnsdist_ffi_dnsresponse_t* ptr);
         void *ruder_load_site_rule(const char *path);
         bool ruder_match_query_for_site_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
         void *ruder_load_ip_rule(const char *path);
@@ -103,6 +122,15 @@ else
 
     local C = ffi.C
     local lib = ffi.load("/app/c/libpdnsmos.so")
+
+    M.PublicResponseFilter = function()
+        return function(ptr)
+            if lib.ruder_reject_public_response(ptr) then
+                return DNSResponseAction.Drop
+            end
+            return DNSResponseAction.None
+        end
+    end
 
     M.SetRestartableAction = function()
         return function(ptr)
