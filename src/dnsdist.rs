@@ -10,7 +10,7 @@ mod ffi {
     std::include!("./dnsdist_lua_ffi_interface.rs");
 }
 use std::{
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, c_char},
     net::{IpAddr, Ipv4Addr},
     ptr::{self, NonNull},
     slice,
@@ -42,12 +42,12 @@ impl DNSQuestion {
         dotted_name(unsafe { slice::from_raw_parts(name.cast(), len) })
     }
 
-    pub fn roll_tags(&mut self, a: *const i8, b: *const i8, c: *const i8) {
+    pub fn roll_tags(&mut self, a: *const c_char, b: *const c_char, c: *const c_char) {
         if self.inner.is_null() {
             return;
         }
 
-        let get_tag = |tag: *const i8| -> Option<CString> {
+        let get_tag = |tag: *const c_char| -> Option<CString> {
             if tag.is_null() {
                 return None;
             }

@@ -28,7 +28,7 @@ static LOADED_GEOSITE: Mutex<BTreeMap<PathBuf, &'static DomainMatcher>> =
     Mutex::new(BTreeMap::new());
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_load_site_rule(path: *const i8) -> *const DomainMatcher {
+pub unsafe extern "C" fn ruder_load_site_rule(path: *const c_char) -> *const DomainMatcher {
     ffi_guard(ptr::null(), || {
         if path.is_null() {
             return ptr::null();
@@ -87,7 +87,7 @@ pub unsafe extern "C" fn ruder_match_query_for_site_rule(
 static LOADED_IP: Mutex<BTreeMap<PathBuf, &'static IpMatcher>> = Mutex::new(BTreeMap::new());
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_load_ip_rule(path: *const i8) -> *const IpMatcher {
+pub unsafe extern "C" fn ruder_load_ip_rule(path: *const c_char) -> *const IpMatcher {
     ffi_guard(ptr::null(), || {
         if path.is_null() {
             return ptr::null();
@@ -230,9 +230,9 @@ pub unsafe extern "C" fn ruder_commit_to_nftset(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_rolling_tags(
     response: DNSResponse,
-    a: *const i8,
-    b: *const i8,
-    c: *const i8,
+    a: *const c_char,
+    b: *const c_char,
+    c: *const c_char,
 ) {
     ffi_guard((), || {
         response.question_view().roll_tags(a, b, c);
