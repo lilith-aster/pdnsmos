@@ -39,3 +39,9 @@ To reload active GeoSite and GeoIP files after replacing them, run
 fails to load keeps its previous rules and is reported in the log. Existing
 cached DNS answers age out normally. Clear the affected dnsdist pool caches
 if the new rules should apply immediately to every upstream lookup.
+
+The image pins its base images and database release checksums. When updating
+a database, change both its version and SHA-256 build arguments together.
+Mount a site-specific rule file under `/geosite` if you need local overrides.
+The optional `/firewall` GeoIP export reports write failures and allows
+dnsdist to start.

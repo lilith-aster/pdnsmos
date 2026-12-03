@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!entry.sh
+!src/
+!src/**
+!lua/
+!lua/**
