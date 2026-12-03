@@ -1,15 +1,15 @@
 local pdnsmos = require("pdnsmos")
-pdnsmos.ConfigureListeners()
+local settings = pdnsmos.ConfigureListeners()
 
 pdnsmos.AddPublicUpstream("1.1.1.1:443", "cloudflare-dns.com", "cloudflare", "default")
 pdnsmos.AddPublicUpstream("223.5.5.5:443", "dns.alidns.com", "alidns", "cn")
 pdnsmos.AddPublicUpstream("8.8.8.8:443", "dns.google", "google", "un")
-pdnsmos.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", false)
+pdnsmos.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", settings.useECS)
 
 for _, pool in ipairs({ "default", "cn", "un", "uncn" }) do
 	getPool(pool):setCache(newPacketCache(
 		65536,
-		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, dontAge = false, shuffle = false }
+		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, parseECS = pool == "uncn" and not not settings.useECS, dontAge = false, shuffle = false }
 	))
 end
 

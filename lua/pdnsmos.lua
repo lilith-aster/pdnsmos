@@ -13,6 +13,10 @@ if IsFFIEnv == nil then
         addLocal("[::]:53")
         setACL(settings.acl or { "127.0.0.0/8", "::1/128" })
         addAction(MaxQPSIPRule(settings.qpsPerIP or 200, 32, 64), DropAction(), { name = "Limit client QPS" })
+        addAction(EDNSOptionRule(EDNSOptionCode.ECS), RCodeAction(DNSRCode.REFUSED), { name = "Refuse client ECS" })
+        setECSOverride(true)
+        setECSSourcePrefixV4(24)
+        setECSSourcePrefixV6(56)
 
         local password = os.getenv("PDNSMOS_WEB_PASSWORD")
         if password then
@@ -52,6 +56,7 @@ if IsFFIEnv == nil then
             name = name,
             pool = pool,
             useClientSubnet = not not useECS,
+            disableZeroScope = true,
             tls = "openssl",
             validateCertificates = true,
             dohPath = "/dns-query",

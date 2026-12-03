@@ -1,13 +1,12 @@
 local PDNSMOS = require("pdnsmos")
 local settings = PDNSMOS.ConfigureListeners()
-setECSOverride(true)
 
 POOLS = { "default", "cn", "un", "uncn" }
 
 PDNSMOS.AddPublicUpstream("1.1.1.1:443", "cloudflare-dns.com", "cloudflare", "default")
 PDNSMOS.AddPublicUpstream("223.5.5.5:443", "dns.alidns.com", "alidns", "cn")
 PDNSMOS.AddPublicUpstream("8.8.8.8:443", "dns.google", "google", "un")
-PDNSMOS.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", true)
+PDNSMOS.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", settings.useECS)
 
 -- .local -> avahi bridge (/config/user-data/mdns-hosts/mdns-dns-bridge), not in POOLS: no shared cache
 newServer({ address = "127.0.0.1:5300", name = "mdns", pool = "mdns", healthCheckMode = "lazy" })
@@ -15,7 +14,7 @@ newServer({ address = "127.0.0.1:5300", name = "mdns", pool = "mdns", healthChec
 for _, pool in ipairs(POOLS) do
 	getPool(pool):setCache(newPacketCache(
 		65535,
-		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, parseECS = false, dontAge = false, shuffle = false }
+		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, parseECS = pool == "uncn" and not not settings.useECS, dontAge = false, shuffle = false }
 	))
 end
 
@@ -162,10 +161,6 @@ if remoteLogger then
 end
 applyRules(addAction, spoofServiceRules)
 applyRules(addAction, {
-	{ "Set Default ECS 1", AllRule(), SetECSOverrideAction(false) },
-	settings.ecs4 and settings.ecs6 and
-		{ "Set Default ECS 2", AllRule(), SetECSAction(settings.ecs4, settings.ecs6) } or
-		{ "Disable Unconfigured ECS", AllRule(), SetDisableECSAction() },
 	{ "Route mDNS", mdnsRule, PoolAction("mdns") },
 	{ "Route Non Trivial Query", NotRule(trivialQueryFilter), PoolAction("default") },
 	{ "Set Restartable", AllRule(), PDNSMOS.SetRestartableAction() },

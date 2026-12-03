@@ -45,3 +45,8 @@ a database, change both its version and SHA-256 build arguments together.
 Mount a site-specific rule file under `/geosite` if you need local overrides.
 The optional `/firewall` GeoIP export reports write failures and allows
 dnsdist to start.
+
+Queries carrying client-supplied EDNS Client Subnet are refused. ECS is
+disabled by default. With `useECS = true`, the `uncn` backend receives the
+client subnet truncated to IPv4 /24 or IPv6 /56. Its packet cache is scoped
+to that pool and ECS subnet.
