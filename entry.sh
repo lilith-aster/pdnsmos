@@ -23,4 +23,20 @@ if [ -d /firewall ]; then
 fi
 
 export LUA_PATH="/app/lua/?.lua"
-exec dnsdist --disable-syslog --config /data/config.lua "$@"
+set -- dnsdist --supervised --disable-syslog --config /data/config.lua "$@"
+if [ "$(id -u)" -eq 0 ]; then
+    # Apply capabilities made available by the container runtime. No root
+    # privileges or other capabilities are retained by dnsdist.
+    caps=-all
+    bound=$(awk '/^CapBnd:/ { print "0x" $2 }' /proc/self/status)
+    if [ "$((bound & (1 << 10)))" -ne 0 ]; then
+        caps=$caps,+net_bind_service
+    fi
+    if [ "$((bound & (1 << 12)))" -ne 0 ]; then
+        caps=$caps,+net_admin
+    fi
+    exec setpriv --reuid=pdns --regid=pdns --init-groups \
+        --bounding-set="$caps" --inh-caps="$caps" --ambient-caps="$caps" \
+        --no-new-privs "$@"
+fi
+exec "$@"

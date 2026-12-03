@@ -27,3 +27,9 @@ if it forwards logs off-host.
 Targets with a positive timeout require Linux 6.12 or newer for timeout
 refresh. Create both destination sets with the `timeout` flag and the matching
 address type. The writer supports ordinary address sets.
+
+The entrypoint runs dnsdist in supervised mode as the image's `pdns` user.
+Give the container `--cap-add=NET_ADMIN` for nftables writes in its network
+namespace and keep `NET_BIND_SERVICE` available if binding port 53 requires it.
+The root launcher uses `SETUID`, `SETGID` and `SETPCAP` to switch users and
+apply the capability set.
