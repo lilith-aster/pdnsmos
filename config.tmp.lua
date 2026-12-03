@@ -13,15 +13,12 @@ newServer({
 	healthCheckMode = "lazy",
 })
 
-local cache = newPacketCache(
-	65536,
-	{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, dontAge = false, shuffle = false }
-)
-getPool("default"):setCache(cache)
-getPool("cn"):setCache(cache)
-getPool("un"):setCache(cache)
-getPool("uncn"):setCache(cache)
-
+for _, pool in ipairs({ "default", "cn", "un", "uncn" }) do
+	getPool(pool):setCache(newPacketCache(
+		65536,
+		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, dontAge = false, shuffle = false }
+	))
+end
 
 -- addAction(AllRule(), LogAction(""))
 -- addResponseAction(AllRule(), LogResponseAction(""))
@@ -92,3 +89,5 @@ addResponseAction(
 
 addResponseAction(TagRule("pool", "un"), markUNResponseRule)
 addResponseAction(TagRule("pool"), markCNResponseRule)
+addCacheHitResponseAction(TagRule("pool", "un"), markUNResponseRule)
+addCacheHitResponseAction(TagRule("pool"), markCNResponseRule)

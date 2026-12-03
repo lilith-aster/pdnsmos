@@ -18,12 +18,11 @@ newServer({
 -- .local -> avahi bridge (/config/user-data/mdns-hosts/mdns-dns-bridge), not in POOLS: no shared cache
 newServer({ address = "127.0.0.1:5300", name = "mdns", pool = "mdns", healthCheckMode = "lazy" })
 
-local packetCache = newPacketCache(
-	65535,
-	{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, parseECS = false, dontAge = false, shuffle = false }
-)
 for _, pool in ipairs(POOLS) do
-	getPool(pool):setCache(packetCache)
+	getPool(pool):setCache(newPacketCache(
+		65535,
+		{ maxTTL = 86400, minTTL = 0, temporaryFailureTTL = 60, staleTTL = 60, parseECS = false, dontAge = false, shuffle = false }
+	))
 end
 
 local function makeForInPoolRule(f)
@@ -172,14 +171,12 @@ applyRules(addAction, {
 	settings.ecs4 and settings.ecs6 and
 		{ "Set Default ECS 2", AllRule(), SetECSAction(settings.ecs4, settings.ecs6) } or
 		{ "Disable Unconfigured ECS", AllRule(), SetDisableECSAction() },
-	{ "Route mDNS",        mdnsRule,  PoolAction("mdns") },
-	{ "Default Route",     AllRule(), PoolAction("default") }
-})
-applyRules(addCacheMissAction, {
-	{ "Route mDNS",              mdnsRule,                    PoolAction("mdns") },
+	{ "Route mDNS", mdnsRule, PoolAction("mdns") },
 	{ "Route Non Trivial Query", NotRule(trivialQueryFilter), PoolAction("default") },
-	{ "Set Restartable",         AllRule(),                   PDNSMOS.SetRestartableAction() },
-	spoofServiceRules,
+	{ "Set Restartable", AllRule(), PDNSMOS.SetRestartableAction() },
+})
+applyRules(addAction, spoofServiceRules)
+applyRules(addAction, {
 	geositeRules,
 	makeForInPoolRule(function(pool)
 		return { "Apply Pool Tag " .. pool, TagRule("pool", pool), PoolAction(pool) }
@@ -201,6 +198,7 @@ applyRules(addResponseAction, {
 	end) }
 })
 applyRules(addCacheHitResponseAction, {
+	markIpsetRules,
 	{ "Tag Cached Response", AllRule(), SetTagResponseAction("type", "cached")},
 })
 applyRules(addSelfAnsweredResponseAction, {
