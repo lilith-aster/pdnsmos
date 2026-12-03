@@ -11,86 +11,17 @@ mod ffi {
 }
 use std::{
     ffi::{CStr, CString},
-    mem::transmute,
     net::IpAddr,
     ptr::{self, NonNull},
-    slice, str,
+    slice,
 };
 
 #[allow(clippy::wildcard_imports)]
 use ffi::*;
 
-#[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum QType {
-    ENT = 0,
-    A = 1,
-    NS = 2,
-    CNAME = 5,
-    SOA = 6,
-    MB = 7,
-    MG = 8,
-    MR = 9,
-    PTR = 12,
-    HINFO = 13,
-    MINFO = 14,
-    MX = 15,
-    TXT = 16,
-    RP = 17,
-    AFSDB = 18,
-    SIG = 24,
-    KEY = 25,
-    AAAA = 28,
-    LOC = 29,
-    SRV = 33,
-    NAPTR = 35,
-    KX = 36,
-    CERT = 37,
-    A6 = 38,
-    DNAME = 39,
-    OPT = 41,
-    APL = 42,
-    DS = 43,
-    SSHFP = 44,
-    IPSECKEY = 45,
-    RRSIG = 46,
-    NSEC = 47,
-    DNSKEY = 48,
-    DHCID = 49,
-    NSEC3 = 50,
-    NSEC3PARAM = 51,
-    TLSA = 52,
-    SMIMEA = 53,
-    RKEY = 57,
-    CDS = 59,
-    CDNSKEY = 60,
-    OPENPGPKEY = 61,
-    CSYNC = 62,
-    ZONEMD = 63,
-    SVCB = 64,
-    HTTPS = 65,
-    HHIT = 67,
-    BRID = 68,
-    SPF = 99,
-    NID = 104,
-    L32 = 105,
-    L64 = 106,
-    LP = 107,
-    EUI48 = 108,
-    EUI64 = 109,
-    TKEY = 249,
-    TSIG = 250,
-    IXFR = 251,
-    AXFR = 252,
-    MAILB = 253,
-    MAILA = 254,
-    ANY = 255,
-    URI = 256,
-    CAA = 257,
-    RESINFO = 261,
-    DLV = 32769,
-    ADDR = 65400,
-}
+const TYPE_A: u16 = 1;
+const TYPE_AAAA: u16 = 28;
+const CLASS_IN: u16 = 1;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +69,21 @@ impl DNSQuestion {
                     None => dnsdist_ffi_dnsquestion_unset_tag(self.inner, tag),
                 }
             }
+        }
+    }
+}
+
+#[repr(transparent)]
+pub struct DNSResponse {
+    inner: *mut ffi::dnsdist_ffi_dnsresponse_t,
+}
+
+impl DNSResponse {
+    pub fn question_view(&self) -> DNSQuestion {
+        // dnsdist allows its common question accessors (packet, qname and tags)
+        // to take a response handle. Do not use question-only functions here.
+        DNSQuestion {
+            inner: self.inner.cast(),
         }
     }
 }
@@ -190,19 +136,19 @@ mod tests {
 }
 
 #[derive(Debug)]
-pub struct Packet {
+pub struct Packet<'q> {
     ptr: NonNull<dnsdist_ffi_dnspacket_t>,
-    base: *const u8,
-    len: usize,
+    data: &'q [u8],
 }
-impl Drop for Packet {
+
+impl Drop for Packet<'_> {
     fn drop(&mut self) {
         unsafe { dnsdist_ffi_dnspacket_free(self.ptr.as_ptr()) };
     }
 }
-impl Packet {
-    /// Create a new Packet from a DNSQuestion
-    pub fn new(q: DNSQuestion) -> Option<Self> {
+
+impl<'q> Packet<'q> {
+    pub fn new(q: &'q DNSQuestion) -> Option<Self> {
         if q.inner.is_null() {
             return None;
         }
@@ -221,146 +167,36 @@ impl Packet {
             }
             Some(Self {
                 ptr: NonNull::new(pack)?,
-                base,
-                len,
+                data: slice::from_raw_parts(base, len),
             })
         }
     }
 
-    /// Get the question type (QTYPE)
-    pub fn get_qtype(&self) -> QType {
-        unsafe { transmute(dnsdist_ffi_dnspacket_get_qtype(self.ptr.as_ptr())) }
-    }
-
-    /// Get the question class (QCLASS)
-    pub fn get_qclass(&self) -> u16 {
-        unsafe { dnsdist_ffi_dnspacket_get_qclass(self.ptr.as_ptr()) }
-    }
-
-    /// Get the number of records in a specific section
-    /// section: 0=Question, 1=Answer, 2=Authority, 3=Additional
-    pub fn get_records_count(&self, section: u8) -> u16 {
-        unsafe { dnsdist_ffi_dnspacket_get_records_count_in_section(self.ptr.as_ptr(), section) }
-    }
-
-    /// Get a record's name as raw bytes at the given index
-    pub fn get_record_name_raw(&self, idx: usize) -> &[u8] {
-        unsafe {
-            let mut name = ptr::null();
-            let mut name_size = 0;
-            dnsdist_ffi_dnspacket_get_record_name_raw(
-                self.ptr.as_ptr(),
-                idx,
-                &raw mut name,
-                &raw mut name_size,
-            );
-            std::slice::from_raw_parts(name.cast(), name_size)
-        }
-    }
-
-    /// Get a record's type at the given index
-    pub fn get_record_type(&self, idx: usize) -> u16 {
-        unsafe { dnsdist_ffi_dnspacket_get_record_type(self.ptr.as_ptr(), idx) }
-    }
-
-    /// Get a record's TTL at the given index
-    pub fn get_record_ttl(&self, idx: usize) -> u32 {
-        unsafe { dnsdist_ffi_dnspacket_get_record_ttl(self.ptr.as_ptr(), idx) }
-    }
-
-    /// Get a record's content length at the given index
-    pub fn get_record_content(&self, idx: usize) -> &[u8] {
-        let len =
-            unsafe { dnsdist_ffi_dnspacket_get_record_content_length(self.ptr.as_ptr(), idx) };
-        let offset =
-            unsafe { dnsdist_ffi_dnspacket_get_record_content_offset(self.ptr.as_ptr(), idx) };
-        unsafe { slice::from_raw_parts(self.base.add(offset as usize), len as usize) }
-    }
-
-    pub fn get_record_name(&self, idx: usize) -> &str {
-        let mut ptr = ptr::null();
-        let mut len = 0;
-        unsafe {
-            dnsdist_ffi_dnspacket_get_record_name_raw(
-                self.ptr.as_ptr(),
-                idx,
-                &raw mut ptr,
-                &raw mut len,
-            );
-            str::from_utf8_unchecked(slice::from_raw_parts(ptr.cast(), len))
+    fn address(&self, index: usize) -> Option<IpAddr> {
+        let packet = self.ptr.as_ptr();
+        let (kind, len, offset) = unsafe {
+            if dnsdist_ffi_dnspacket_get_record_class(packet, index) != CLASS_IN {
+                return None;
+            }
+            (
+                dnsdist_ffi_dnspacket_get_record_type(packet, index),
+                dnsdist_ffi_dnspacket_get_record_content_length(packet, index) as usize,
+                dnsdist_ffi_dnspacket_get_record_content_offset(packet, index) as usize,
+            )
+        };
+        let content = self.data.get(offset..offset.checked_add(len)?)?;
+        match kind {
+            TYPE_A => Some(IpAddr::V4((*content.as_array()?).into())),
+            TYPE_AAAA => Some(IpAddr::V6((*content.as_array()?).into())),
+            _ => None,
         }
     }
 
     /// DNSPacketOverlay stores the question separately, then records in wire order.
-    pub fn answers(&self) -> RecordIterator<'_> {
-        RecordIterator {
-            packet: self,
-            current: 0,
-            total: self.get_records_count(SELECTION_ANSWER),
-        }
-    }
-}
-
-/// Iterator over DNS records
-pub struct RecordIterator<'a> {
-    packet: &'a Packet,
-    current: usize,
-    total: u16,
-}
-
-impl<'a> Iterator for RecordIterator<'a> {
-    type Item = Record<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.current < self.total as usize {
-            let record = Record {
-                packet: self.packet,
-                index: self.current,
-            };
-            self.current += 1;
-            Some(record)
-        } else {
-            None
-        }
-    }
-}
-
-/// Represents a single DNS record
-#[derive(Debug)]
-pub struct Record<'a> {
-    packet: &'a Packet,
-    index: usize,
-}
-
-impl<'a> Record<'a> {
-    /// Get the record name as raw bytes
-    pub fn name_raw(&self) -> &[u8] {
-        self.packet.get_record_name_raw(self.index)
-    }
-
-    /// Get the record type
-    pub fn record_type(&self) -> u16 {
-        self.packet.get_record_type(self.index)
-    }
-
-    /// Get the record TTL
-    pub fn ttl(&self) -> u32 {
-        self.packet.get_record_ttl(self.index)
-    }
-
-    pub fn content(&self) -> &[u8] {
-        self.packet.get_record_content(self.index)
-    }
-
-    pub fn record_name(&self) -> &str {
-        self.packet.get_record_name(self.index)
-    }
-
-    pub fn as_ip(&self) -> Option<IpAddr> {
-        Some(match self.record_type() {
-            kind if kind == QType::A as u16 => IpAddr::V4((*self.content().as_array()?).into()),
-            kind if kind == QType::AAAA as u16 => IpAddr::V6((*self.content().as_array()?).into()),
-            _ => return None,
-        })
+    pub fn answer_addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
+        let count = unsafe {
+            dnsdist_ffi_dnspacket_get_records_count_in_section(self.ptr.as_ptr(), SELECTION_ANSWER)
+        };
+        (0..usize::from(count)).filter_map(|index| self.address(index))
     }
 }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    dnsdist::{DNSQuestion, Packet},
+    dnsdist::{DNSQuestion, DNSResponse, Packet},
     domain::DomainMatcher,
     ip::IpMatcher,
     nftset::NftTarget,
@@ -76,7 +76,9 @@ pub unsafe extern "C" fn ruder_match_query_for_site_rule(
     rule: *const DomainMatcher,
 ) -> bool {
     ffi_guard(false, || {
-        let rule: &'static _ = unsafe { &*rule };
+        let Some(rule) = (unsafe { rule.as_ref() }) else {
+            return false;
+        };
         q.get_qname_full()
             .is_some_and(|name| rule.match_domain(&name))
     })
@@ -133,21 +135,25 @@ pub unsafe extern "C" fn ruder_match_query_for_ip_rule(
     rule: *const IpMatcher,
 ) -> bool {
     ffi_guard(false, || {
-        let rule: &'static _ = unsafe { &*rule };
-        let Some(pack) = Packet::new(q) else {
+        let Some(rule) = (unsafe { rule.as_ref() }) else {
             return false;
         };
-        pack.answers()
-            .find(|r| r.as_ip().is_some_and(|ip| rule.matches(ip)))
-            .is_some()
+        let Some(pack) = Packet::new(&q) else {
+            return false;
+        };
+        let matches = pack.answer_addresses().any(|ip| rule.matches(ip));
+        matches
     })
 }
 
 /// # Safety
 /// `expr` must point to a valid NUL-terminated string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_load_nftset_target(expr: *const c_char) -> *mut NftTarget {
+pub unsafe extern "C" fn ruder_load_nftset_target(expr: *const c_char) -> *mut Mutex<NftTarget> {
     ffi_guard(ptr::null_mut(), || {
+        if expr.is_null() {
+            return ptr::null_mut();
+        }
         let result = unsafe { CStr::from_ptr(expr) }
             .to_str()
             .map_err(anyhow::Error::from)
@@ -157,14 +163,14 @@ pub unsafe extern "C" fn ruder_load_nftset_target(expr: *const c_char) -> *mut N
         else {
             return ptr::null_mut();
         };
-        Box::into_raw(Box::new(target))
+        Box::into_raw(Box::new(Mutex::new(target)))
     })
 }
 
 /// # Safety
 /// A non-null `target` must be an owned handle from `ruder_load_nftset_target`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut NftTarget) {
+pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut Mutex<NftTarget>) {
     ffi_guard((), || {
         if !target.is_null() {
             drop(unsafe { Box::from_raw(target) });
@@ -173,31 +179,42 @@ pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut NftTarget) {
 }
 
 /// # Safety
-/// `q` must be a live dnsdist question. `target` must be a live, exclusively used target handle.
+/// Non-null pointers must be a live response and a live nftset target handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ruder_commit_to_nftset(q: DNSQuestion, target: *mut NftTarget) -> bool {
+pub unsafe extern "C" fn ruder_commit_to_nftset(
+    response: DNSResponse,
+    target: *const Mutex<NftTarget>,
+) -> bool {
     ffi_guard(true, || {
-        let target = unsafe { &mut *target };
+        let Some(target) = (unsafe { target.as_ref() }) else {
+            return true;
+        };
+        let Ok(mut target) = target.lock() else {
+            return true;
+        };
+        let q = response.question_view();
         let name = target.uses_comment().then(|| q.get_qname_full()).flatten();
         let comment = name.as_deref().unwrap_or_default().as_bytes();
-        let Some(pack) = Packet::new(q) else {
+        let Some(pack) = Packet::new(&q) else {
             return false;
         };
         target
-            .run(pack.answers().filter_map(|record| record.as_ip()), comment)
+            .run(pack.answer_addresses(), comment)
             .inspect_err(|err| eprintln!("Failed to commit to nftset: {err:#}"))
             .is_err()
     })
 }
 
+/// # Safety
+/// Non-null arguments must be a live response and NUL-terminated tag names.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_rolling_tags(
-    mut q: DNSQuestion,
+    response: DNSResponse,
     a: *const i8,
     b: *const i8,
     c: *const i8,
 ) {
     ffi_guard((), || {
-        q.roll_tags(a, b, c);
+        response.question_view().roll_tags(a, b, c);
     })
 }

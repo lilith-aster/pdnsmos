@@ -49,12 +49,6 @@ if IsFFIEnv == nil then
         return LuaFFIPerThreadAction(wrapper("SetRestartableAction()"))
     end
 
-    M.RestartCountRule = function(count)
-        return LuaFFIPerThreadRule(wrapper(
-            string.format("RestartCountRule(%d)",
-                count)))
-    end
-
     M.GeoSiteRule = function(path)
         return LuaFFIPerThreadRule(wrapper(
             string.format("GeoSiteRule(%q)",
@@ -96,7 +90,6 @@ else
     local ffi = require("ffi")
     ffi.cdef([[
         bool dnsdist_ffi_dnsquestion_set_restartable(dnsdist_ffi_dnsquestion_t* ptr);
-        unsigned char dnsdist_ffi_dnsresponse_get_restart_count(dnsdist_ffi_dnsresponse_t* ptr);
         void my_dnsdist_ffi_action(dnsdist_ffi_dnsquestion_t* ptr);
         void *ruder_load_site_rule(const char *path);
         bool ruder_match_query_for_site_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
@@ -104,8 +97,8 @@ else
         bool ruder_match_query_for_ip_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
         void *ruder_load_nftset_target(const char *expr);
         void ruder_free_nftset_target(void *nftset_target);
-        bool ruder_commit_to_nftset(dnsdist_ffi_dnsquestion_t* ptr, void *nftset_target);
-        void ruder_rolling_tags(dnsdist_ffi_dnsquestion_t* ptr, const char *a, const char *b, const char *c);
+        bool ruder_commit_to_nftset(dnsdist_ffi_dnsresponse_t* ptr, void *nftset_target);
+        void ruder_rolling_tags(dnsdist_ffi_dnsresponse_t* ptr, const char *a, const char *b, const char *c);
     ]])
 
     local C = ffi.C
@@ -115,17 +108,6 @@ else
         return function(ptr)
             C.dnsdist_ffi_dnsquestion_set_restartable(ptr)
             return DNSAction.None
-        end
-    end
-
-    M.RestartCountRule = function(count)
-        return function(ptr)
-            print("Got " ..
-                tostring(
-                    tonumber(
-                        C.dnsdist_ffi_dnsresponse_get_restart_count(ptr))))
-            return tonumber(C.dnsdist_ffi_dnsresponse_get_restart_count(ptr)) >=
-                count
         end
     end
 
