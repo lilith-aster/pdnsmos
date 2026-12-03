@@ -443,20 +443,11 @@ impl NftTarget {
         v6: &[[u8; 16]],
         comment: &[u8],
     ) -> Result<()> {
-        let mut userdata = Vec::new();
-        if self.comment && !comment.is_empty() {
-            ensure!(
-                comment.len() + 3 <= libc::NFT_USERDATA_MAXLEN as usize && !comment.contains(&0),
-                "invalid nftables element comment"
-            );
-            // libnftnl userdata TLV: type, length including the terminating NUL, string.
-            userdata.extend([
-                nftnl::NFTNL_UDATA_SET_ELEM_COMMENT as u8,
-                (comment.len() + 1) as u8,
-            ]);
-            userdata.extend_from_slice(comment);
-            userdata.push(0);
-        }
+        let userdata = if self.comment {
+            comment_userdata(comment)
+        } else {
+            Vec::new()
+        };
 
         let mut batch = Vec::new();
         let mut buffer = MessageBuffer::new();
@@ -479,10 +470,41 @@ impl NftTarget {
     }
 }
 
+fn comment_userdata(comment: &[u8]) -> Vec<u8> {
+    // libnftnl limits the C string to 128 bytes including the terminator.
+    const MAX_COMMENT_BYTES: usize = 127;
+    let mut userdata = vec![nftnl::NFTNL_UDATA_SET_ELEM_COMMENT as u8, 0];
+    userdata.extend(
+        comment
+            .iter()
+            .copied()
+            .filter(|&byte| byte != 0)
+            .take(MAX_COMMENT_BYTES),
+    );
+    if userdata.len() == 2 {
+        return Vec::new();
+    }
+    userdata.push(0);
+    userdata[1] = (userdata.len() - 2) as u8;
+    userdata
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn sanitizes_and_bounds_comments() {
+        let mut name = vec![b'a'; 200];
+        name[10] = 0;
+        let data = comment_userdata(&name);
+        assert_eq!(data[1], 128);
+        assert_eq!(data.len(), 130);
+        assert_eq!(&data[2..129], &[b'a'; 127]);
+        assert_eq!(data[129], 0);
+        assert!(comment_userdata(b"\0").is_empty());
+    }
 
     #[test]
     fn accepts_existing_target_syntax() {
