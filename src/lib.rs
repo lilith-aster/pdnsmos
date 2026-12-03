@@ -193,11 +193,13 @@ pub unsafe extern "C" fn ruder_free_nftset_target(target: *mut Mutex<NftTarget>)
 }
 
 /// # Safety
-/// Non-null pointers must be a live response and a live nftset target handle.
+/// Non-null pointers must be a live response, nftset target and IP matcher.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ruder_commit_to_nftset(
     response: DNSResponse,
     target: *const Mutex<NftTarget>,
+    rule: *const IpMatcher,
+    include: bool,
 ) -> bool {
     ffi_guard(true, || {
         let Some(target) = (unsafe { target.as_ref() }) else {
@@ -212,8 +214,12 @@ pub unsafe extern "C" fn ruder_commit_to_nftset(
         let Some(pack) = Packet::new(&q) else {
             return false;
         };
+        let rule = unsafe { rule.as_ref() };
+        let addresses = pack
+            .answer_addresses()
+            .filter(|ip| rule.is_none_or(|rule| rule.matches(*ip) == include));
         target
-            .run(pack.answer_addresses(), comment)
+            .run(addresses, comment)
             .inspect_err(|err| eprintln!("Failed to commit to nftset: {err:#}"))
             .is_err()
     })

@@ -138,23 +138,11 @@ for _, route in ipairs({ { "cn", "un" }, { "uncn", "un" }, { "un", "uncn" } }) d
 	})
 end
 
+local markCN, markUN = PDNSMOS.GeoIPMarkActions()
+local markAnswer = AndRule({ NotRule(TagRule("nextPool")), TagRule("pool"), RCodeRule(DNSRCode.NOERROR) })
 local markIpsetRules = {
-	{
-		"Mark To UN Ipset",
-		AndRule({ NotRule(TagRule("nextPool")), TagRule("pool", "un") }),
-		PDNSMOS.NftsetResponseAction(
-			"comment:1h:inet,geomark,geosite_un4:inet,geomark,geosite_un6",
-			true
-		)
-	},
-	{
-		"Mark To CN Ipset",
-		AndRule({ NotRule(TagRule("nextPool")), TagRule("pool", "cn") }),
-		PDNSMOS.NftsetResponseAction(
-			"comment:1h:inet,geomark,geosite_cn4:inet,geomark,geosite_cn6",
-			true
-		)
-	}
+	{ "Mark CN answer addresses", markAnswer, markCN },
+	{ "Mark non-CN answer addresses", markAnswer, markUN },
 }
 
 local function applyRules(chainFn, rules)

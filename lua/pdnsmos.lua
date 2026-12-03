@@ -76,7 +76,7 @@ if IsFFIEnv == nil then
             if response:restart() then
                 return DNSResponseAction.Drop
             end
-            warnlog("Could not restart DNS response in pool " .. response.pool)
+            print("Could not restart DNS response in pool " .. tostring(response.pool))
             return DNSResponseAction.ServFail
         end)
     end
@@ -94,7 +94,7 @@ if IsFFIEnv == nil then
     end
     local nftsetCapabilityRequested = false
     local nftsetLib
-    M.NftsetResponseAction = function(expr, continueProcessing)
+    M.NftsetResponseAction = function(expr, continueProcessing, ipRule, include)
         if nftsetLib == nil then
             local ffi = require("ffi")
             ffi.cdef([[
@@ -111,9 +111,20 @@ if IsFFIEnv == nil then
             addCapabilitiesToRetain("CAP_NET_ADMIN")
             nftsetCapabilityRequested = true
         end
-        return LuaFFIPerThreadResponseAction(
-            wrapper(string.format("NftsetResponseAction(%q, %s)", expr, tostring(not not continueProcessing))))
+        local args = string.format("%q, %s", expr, tostring(not not continueProcessing))
+        if ipRule then
+            args = args .. string.format(", %q, %s", "/geoip/" .. ipRule, tostring(not not include))
+        end
+        return LuaFFIPerThreadResponseAction(wrapper("NftsetResponseAction(" .. args .. ")"))
     end
+    function M.GeoIPMarkActions()
+        return M.NftsetResponseAction(
+            "comment:1h:inet,geomark,geosite_cn4:inet,geomark,geosite_cn6", true, "cn.txt", true
+        ), M.NftsetResponseAction(
+            "comment:1h:inet,geomark,geosite_un4:inet,geomark,geosite_un6", true, "cn.txt", false
+        )
+    end
+
     M.Roll3TagsAction = function(a, b, c)
         return LuaFFIPerThreadResponseAction(
             wrapper(string.format("Roll3TagsAction(%q, %q, %q)", a, b, c)))
@@ -131,7 +142,7 @@ else
         bool ruder_match_query_for_ip_rule(dnsdist_ffi_dnsquestion_t* ptr, void *rule);
         void *ruder_load_nftset_target(const char *expr);
         void ruder_free_nftset_target(void *nftset_target);
-        bool ruder_commit_to_nftset(dnsdist_ffi_dnsresponse_t* ptr, void *nftset_target);
+        bool ruder_commit_to_nftset(dnsdist_ffi_dnsresponse_t* ptr, void *nftset_target, const void *rule, bool include);
         void ruder_rolling_tags(dnsdist_ffi_dnsresponse_t* ptr, const char *a, const char *b, const char *c);
     ]])
 
@@ -172,13 +183,18 @@ else
         end
     end
 
-    M.NftsetResponseAction = function(expr, continueProcessing)
+    M.NftsetResponseAction = function(expr, continueProcessing, ipRule, include)
         local ret = continueProcessing and DNSResponseAction.None or DNSResponseAction.Allow
         local target = lib.ruder_load_nftset_target(expr)
         if target == nil then error("invalid nftset target: " .. expr) end
         ffi.gc(target, lib.ruder_free_nftset_target)
+        local ruleset
+        if ipRule then
+            ruleset = lib.ruder_load_ip_rule(ipRule)
+            if ruleset == nil then error("cannot load IP ruleset " .. ipRule) end
+        end
         return function(ptr)
-            if lib.ruder_commit_to_nftset(ptr, target) then
+            if lib.ruder_commit_to_nftset(ptr, target, ruleset, not not include) then
                 return DNSResponseAction.None
             end
             return ret

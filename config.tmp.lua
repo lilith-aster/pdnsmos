@@ -13,11 +13,9 @@ for _, pool in ipairs({ "default", "cn", "un", "uncn" }) do
 	))
 end
 
--- addAction(AllRule(), LogAction(""))
--- local publicResponseFilter = pdnsmos.PublicResponseFilter()
+local publicResponseFilter = pdnsmos.PublicResponseFilter()
 addResponseAction(AllRule(), publicResponseFilter)
 addCacheHitResponseAction(AllRule(), publicResponseFilter)
-addResponseAction(AllRule(), LogResponseAction(""))
 
 local TrivalQuery = function()
 	return AndRule({
@@ -44,10 +42,7 @@ addAction(TagRule("pool", "cn"), PoolAction("cn"))
 addAction(TagRule("pool", "un"), PoolAction("un"))
 addAction(TagRule("pool", "uncn"), PoolAction("uncn"))
 
-local markCNResponseRule =
-	pdnsmos.NftsetResponseAction("comment:1h:inet,geomark,geosite_cn4:inet,geomark,geosite_cn6", false)
-local markUNResponseRule =
-	pdnsmos.NftsetResponseAction("comment:1h:inet,geomark,geosite_un4:inet,geomark,geosite_un6", false)
+local markCNResponseRule, markUNResponseRule = pdnsmos.GeoIPMarkActions()
 
 addResponseAction(TagRule("nextpool", "un"), markUNResponseRule)
 addResponseAction(TagRule("nextpool"), markCNResponseRule)
@@ -83,7 +78,8 @@ addResponseAction(
 	end)
 )
 
-addResponseAction(TagRule("pool", "un"), markUNResponseRule)
-addResponseAction(TagRule("pool"), markCNResponseRule)
-addCacheHitResponseAction(TagRule("pool", "un"), markUNResponseRule)
-addCacheHitResponseAction(TagRule("pool"), markCNResponseRule)
+local markAnswer = AndRule({ TagRule("pool"), RCodeRule(DNSRCode.NOERROR) })
+addResponseAction(markAnswer, markCNResponseRule)
+addResponseAction(markAnswer, markUNResponseRule)
+addCacheHitResponseAction(markAnswer, markCNResponseRule)
+addCacheHitResponseAction(markAnswer, markUNResponseRule)
