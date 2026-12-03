@@ -1,13 +1,5 @@
-setLocal("0.0.0.0:53")
-addLocal("[::]:53")
-setACL({ "0.0.0.0/0", "::/0" })
-webserver("0.0.0.0:10050")
-controlSocket("127.0.0.1:5199")
-setKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-setWebserverConfig({
-	password = "mypasswd",
-	acl = "0.0.0.0/0",
-})
+local pdnsmos = require("pdnsmos")
+pdnsmos.ConfigureListeners()
 
 newServer({ address = "1.1.1.1:53", name = "cloudflare", pool = "default", healthCheckMode = "lazy" })
 newServer({ address = "223.5.5.5:53", name = "alidns", pool = "cn", healthCheckMode = "lazy" })
@@ -30,7 +22,6 @@ getPool("cn"):setCache(cache)
 getPool("un"):setCache(cache)
 getPool("uncn"):setCache(cache)
 
-local pdnsmos = require("pdnsmos")
 
 -- addAction(AllRule(), LogAction(""))
 -- addResponseAction(AllRule(), LogResponseAction(""))
