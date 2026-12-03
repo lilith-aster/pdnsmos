@@ -137,7 +137,7 @@ pub unsafe extern "C" fn ruder_match_query_for_ip_rule(
         let Some(pack) = Packet::new(q) else {
             return false;
         };
-        pack.records()
+        pack.answers()
             .find(|r| r.as_ip().is_some_and(|ip| rule.matches(ip)))
             .is_some()
     })
@@ -184,7 +184,7 @@ pub unsafe extern "C" fn ruder_commit_to_nftset(q: DNSQuestion, target: *mut Nft
             return false;
         };
         target
-            .run(pack.records().filter_map(|record| record.as_ip()), comment)
+            .run(pack.answers().filter_map(|record| record.as_ip()), comment)
             .inspect_err(|err| eprintln!("Failed to commit to nftset: {err:#}"))
             .is_err()
     })

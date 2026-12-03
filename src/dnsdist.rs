@@ -6,10 +6,7 @@ mod ffi {
         non_snake_case,
         clippy::unreadable_literal
     )]
-    pub const SELECTION_QUESTION: u8 = 0;
     pub const SELECTION_ANSWER: u8 = 1;
-    pub const SELECTION_AUTHORITY: u8 = 2;
-    pub const SELECTION_ADDITIONAL: u8 = 3;
     std::include!("./dnsdist_lua_ffi_interface.rs");
 }
 use std::{
@@ -246,14 +243,6 @@ impl Packet {
         unsafe { dnsdist_ffi_dnspacket_get_records_count_in_section(self.ptr.as_ptr(), section) }
     }
 
-    /// Get the total number of records in all sections
-    pub fn get_total_records(&self) -> u16 {
-        self.get_records_count(SELECTION_QUESTION)
-            + self.get_records_count(SELECTION_ANSWER)
-            + self.get_records_count(SELECTION_AUTHORITY)
-            + self.get_records_count(SELECTION_ADDITIONAL)
-    }
-
     /// Get a record's name as raw bytes at the given index
     pub fn get_record_name_raw(&self, idx: usize) -> &[u8] {
         unsafe {
@@ -302,12 +291,12 @@ impl Packet {
         }
     }
 
-    /// Iterator over all records in the packet
-    pub fn records(&self) -> RecordIterator<'_> {
+    /// DNSPacketOverlay stores the question separately, then records in wire order.
+    pub fn answers(&self) -> RecordIterator<'_> {
         RecordIterator {
             packet: self,
             current: 0,
-            total: self.get_total_records(),
+            total: self.get_records_count(SELECTION_ANSWER),
         }
     }
 }
