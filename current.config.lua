@@ -100,7 +100,8 @@ local function newGeoipTransRule(ipclass, revert, from, to)
 	end
 	return {
 		"Transform Request With " .. name .. " From " .. from .. " To " .. to,
-		AndRule({ NotRule(TagRule("originPool")), TagRule("pool", from), rule }),
+		AndRule({ TagRule("restartable", "1"), NotRule(TagRule("originPool")), NotRule(TagRule("nextPool")),
+			TagRule("pool", from), rule }),
 		SetTagResponseAction("nextPool", to)
 	}
 end
@@ -125,6 +126,17 @@ local geoipTransRules = {
 	newGeoipTransRule("cn.txt", false, "un", "uncn"),
 	newGeoipTransRule("cn.txt", true, "uncn", "un")
 }
+
+local servFailFallbacks = {}
+for _, route in ipairs({ { "cn", "un" }, { "uncn", "un" }, { "un", "uncn" } }) do
+	local from, to = route[1], route[2]
+	table.insert(servFailFallbacks, {
+		"Retry SERVFAIL from " .. from .. " in " .. to,
+		AndRule({ TagRule("restartable", "1"), NotRule(TagRule("originPool")), TagRule("pool", from),
+			RCodeRule(DNSRCode.SERVFAIL) }),
+		SetTagResponseAction("nextPool", to),
+	})
+end
 
 local markIpsetRules = {
 	{
@@ -180,6 +192,7 @@ local publicResponseFilter = PDNSMOS.PublicResponseFilter()
 addResponseAction(NotRule(mdnsRule), publicResponseFilter, { name = "Filter public answers" })
 addCacheHitResponseAction(NotRule(mdnsRule), publicResponseFilter, { name = "Filter cached public answers" })
 applyRules(addResponseAction, {
+	servFailFallbacks,
 	geoipTransRules,
 	markIpsetRules,
 	remoteLogger and { "Log Complete Response", NotRule(TagRule("nextPool")),
@@ -187,11 +200,7 @@ applyRules(addResponseAction, {
 	{ "Accept Complete Response", NotRule(TagRule("nextPool")), AllowResponseAction() },
 
 	{ "Roll Pools Tags",          TagRule("nextPool"),          PDNSMOS.Roll3TagsAction("nextPool", "pool", "originPool") },
-	{ "Restart Incomplete Response", AllRule(), LuaResponseAction(function(resp)
-		resp.pool = resp:getTag("pool")
-		resp:restart()
-		return DNSResponseAction.Drop
-	end) }
+	{ "Restart Incomplete Response", AllRule(), PDNSMOS.RestartResponseAction() }
 })
 applyRules(addCacheHitResponseAction, {
 	markIpsetRules,

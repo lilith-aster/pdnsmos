@@ -67,6 +67,20 @@ if IsFFIEnv == nil then
         return LuaFFIPerThreadAction(wrapper("SetRestartableAction()"))
     end
 
+    function M.RestartResponseAction()
+        return LuaResponseAction(function(response)
+            if response:getRestartCount() >= 1 then
+                return DNSResponseAction.ServFail
+            end
+            response.pool = response:getTag("pool")
+            if response:restart() then
+                return DNSResponseAction.Drop
+            end
+            warnlog("Could not restart DNS response in pool " .. response.pool)
+            return DNSResponseAction.ServFail
+        end)
+    end
+
     M.GeoSiteRule = function(path)
         return LuaFFIPerThreadRule(wrapper(
             string.format("GeoSiteRule(%q)",
@@ -108,6 +122,7 @@ else
     local ffi = require("ffi")
     ffi.cdef([[
         bool dnsdist_ffi_dnsquestion_set_restartable(dnsdist_ffi_dnsquestion_t* ptr);
+        void dnsdist_ffi_dnsquestion_set_tag(dnsdist_ffi_dnsquestion_t* ptr, const char *key, const char *value);
         void my_dnsdist_ffi_action(dnsdist_ffi_dnsquestion_t* ptr);
         bool ruder_reject_public_response(dnsdist_ffi_dnsresponse_t* ptr);
         void *ruder_load_site_rule(const char *path);
@@ -134,7 +149,9 @@ else
 
     M.SetRestartableAction = function()
         return function(ptr)
-            C.dnsdist_ffi_dnsquestion_set_restartable(ptr)
+            if C.dnsdist_ffi_dnsquestion_set_restartable(ptr) then
+                C.dnsdist_ffi_dnsquestion_set_tag(ptr, "restartable", "1")
+            end
             return DNSAction.None
         end
     end
