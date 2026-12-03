@@ -147,15 +147,12 @@ local markIpsetRules = {
 
 local function applyRules(chainFn, rules)
 	for _, rule in ipairs(rules) do
-		if #rule == 0 then
-			return
-		end
-		if type(rule[1]) == "nil" then
-			chainFn(rule[2], rule[3])
-		elseif type(rule[1]) == "string" then
+		if type(rule[1]) == "string" then
 			chainFn(rule[2], rule[3], { name = rule[1] })
 		elseif type(rule[1]) == "table" then
 			applyRules(chainFn, rule)
+		elseif next(rule) ~= nil then
+			error("expected { name, matcher, action } or a group of rules")
 		end
 	end
 end
@@ -186,8 +183,7 @@ applyRules(addResponseAction, {
 	geoipTransRules,
 	markIpsetRules,
 	remoteLogger and { "Log Complete Response", NotRule(TagRule("nextPool")),
-		RemoteLogResponseAction(remoteLogger, nil, true, remoteLoggerOptions, {}, true) } or
-		{ "Continue Complete Response", NotRule(AllRule()), AllowResponseAction() },
+		RemoteLogResponseAction(remoteLogger, nil, true, remoteLoggerOptions, {}, true) } or {},
 	{ "Accept Complete Response", NotRule(TagRule("nextPool")), AllowResponseAction() },
 
 	{ "Roll Pools Tags",          TagRule("nextPool"),          PDNSMOS.Roll3TagsAction("nextPool", "pool", "originPool") },
