@@ -367,12 +367,19 @@ impl NftTarget {
         let [timeout, v4, v6] = expr.split(':').collect::<Vec<_>>()[..] else {
             bail!("expected [comment:]timeout:family,table,set4:family,table,set6");
         };
-        let timeout = duration::parse(timeout)
+        let nanos = duration::parse(timeout)
             .with_context(|| format!("invalid nftables timeout {timeout:?}"))?;
+        let nanos = u64::try_from(nanos).context("nftables timeout must be non-negative")?;
+        ensure!(
+            !timeout.starts_with('-'),
+            "nftables timeout must be non-negative"
+        );
+        // Include nonzero decimal fractions smaller than the parser's nanosecond precision.
+        let positive = nanos > 0 || timeout.bytes().any(|byte| matches!(byte, b'1'..=b'9'));
         Ok(Self {
             v4: SetName::parse(v4).context("invalid IPv4 set")?,
             v6: SetName::parse(v6).context("invalid IPv6 set")?,
-            timeout_ms: (timeout != 0).then_some((timeout / 1_000_000) as u64),
+            timeout_ms: positive.then_some(nanos.div_ceil(1_000_000).max(1)),
             comment,
             connection: None,
             retry_after: None,
@@ -552,6 +559,17 @@ mod tests {
             assert!(NftTarget::new(expr).is_ok(), "{expr}");
         }
         assert!(NftTarget::new("3d:inet,geomark,v4:inet,geomark,v6").is_err());
+    }
+
+    #[test]
+    fn rejects_negative_timeouts_and_rounds_positive_values_up() {
+        let target =
+            |duration| NftTarget::new(&format!("{duration}:inet,geomark,v4:inet,geomark,v6"));
+        assert!(target("-1s").is_err());
+        assert_eq!(target("0").unwrap().timeout_ms, None);
+        assert_eq!(target("0.0001ns").unwrap().timeout_ms, Some(1));
+        assert_eq!(target("500us").unwrap().timeout_ms, Some(1));
+        assert_eq!(target("1.5ms").unwrap().timeout_ms, Some(2));
     }
 
     #[test]
