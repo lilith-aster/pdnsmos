@@ -67,13 +67,26 @@ if IsFFIEnv == nil then
                 "/geoip/" .. path)))
     end
     local nftsetCapabilityRequested = false
-    M.NftsetResponseAction = function(expr, containue)
+    local nftsetLib
+    M.NftsetResponseAction = function(expr, continueProcessing)
+        if nftsetLib == nil then
+            local ffi = require("ffi")
+            ffi.cdef([[
+                void *ruder_load_nftset_target(const char *expr);
+                void ruder_free_nftset_target(void *nftset_target);
+            ]])
+            nftsetLib = ffi.load("/app/c/libpdnsmos.so")
+        end
+        -- Per-thread closures are initialized lazily. Validate syntax now.
+        local target = nftsetLib.ruder_load_nftset_target(expr)
+        if target == nil then error("invalid nftset target: " .. expr) end
+        nftsetLib.ruder_free_nftset_target(target)
         if not nftsetCapabilityRequested then
             addCapabilitiesToRetain("CAP_NET_ADMIN")
             nftsetCapabilityRequested = true
         end
         return LuaFFIPerThreadResponseAction(
-            wrapper(string.format("NftsetResponseAction(%q, %s)", expr, containue)))
+            wrapper(string.format("NftsetResponseAction(%q, %s)", expr, tostring(not not continueProcessing))))
     end
     M.Roll3TagsAction = function(a, b, c)
         return LuaFFIPerThreadResponseAction(
@@ -132,19 +145,14 @@ else
         end
     end
 
-    M.NftsetResponseAction = function(expr, containue)
-        local ret = DNSResponseAction.Allow
-        if containue then
-            ret = DNSResponseAction.None
-        end
+    M.NftsetResponseAction = function(expr, continueProcessing)
+        local ret = continueProcessing and DNSResponseAction.None or DNSResponseAction.Allow
         local target = lib.ruder_load_nftset_target(expr)
-        if target == ffi.NULL then
-            return function() return DNSResponseAction.Drop end
-        end
-        ffi.gc(target, function(ptr) lib.ruder_free_nftset_target(ptr) end)
+        if target == nil then error("invalid nftset target: " .. expr) end
+        ffi.gc(target, lib.ruder_free_nftset_target)
         return function(ptr)
             if lib.ruder_commit_to_nftset(ptr, target) then
-                return DNSResponseAction.Drop
+                return DNSResponseAction.None
             end
             return ret
         end

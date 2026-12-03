@@ -7,6 +7,7 @@ use std::{
     net::IpAddr,
     os::fd::AsRawFd,
     ptr::NonNull,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +17,7 @@ use nftnl_sys as nftnl;
 // 64 elements, each at most 320 bytes (key, timeout, expiration, userdata and attributes),
 // fit below both the 16-bit nested attribute limit and this message buffer.
 const ELEMENTS_PER_MESSAGE: usize = 64;
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MESSAGE_BUFFER_SIZE: usize = 32 * 1024;
 const NFT_MSG_NEWSET: u16 = ((libc::NFNL_SUBSYS_NFTABLES << 8) | libc::NFT_MSG_NEWSET) as u16;
 
@@ -351,6 +353,7 @@ pub struct NftTarget {
     timeout_ms: Option<u64>,
     comment: bool,
     connection: Option<Connection>,
+    retry_after: Option<Instant>,
 }
 
 impl NftTarget {
@@ -370,6 +373,7 @@ impl NftTarget {
             timeout_ms: (timeout != 0).then_some((timeout / 1_000_000) as u64),
             comment,
             connection: None,
+            retry_after: None,
         })
     }
 
@@ -393,12 +397,12 @@ impl NftTarget {
     }
 
     pub fn run(&mut self, addresses: impl Iterator<Item = IpAddr>, comment: &[u8]) -> Result<()> {
-        // Discard the socket and cached set attributes on failure. The next response
-        // starts with a clean socket and re-reads both sets.
-        let conn = match self.connection.take() {
-            Some(conn) => conn,
-            None => self.connect()?,
-        };
+        if self
+            .retry_after
+            .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return Ok(());
+        }
         let mut v4 = Vec::new();
         let mut v6 = Vec::new();
         for addr in addresses {
@@ -407,9 +411,27 @@ impl NftTarget {
                 IpAddr::V6(ip) => v6.push(ip.octets()),
             }
         }
-        if !v4.is_empty() || !v6.is_empty() {
-            self.commit(&conn, &v4, &v6, comment)?;
+        if v4.is_empty() && v6.is_empty() {
+            return Ok(());
         }
+
+        // A failed socket may have unread ACKs. Reopen and revalidate after a cooldown.
+        let result = self.commit_with_connection(&v4, &v6, comment);
+        self.retry_after = result.is_err().then(|| Instant::now() + RETRY_DELAY);
+        result
+    }
+
+    fn commit_with_connection(
+        &mut self,
+        v4: &[[u8; 4]],
+        v6: &[[u8; 16]],
+        comment: &[u8],
+    ) -> Result<()> {
+        let conn = match self.connection.take() {
+            Some(conn) => conn,
+            None => self.connect()?,
+        };
+        self.commit(&conn, v4, v6, comment)?;
         self.connection = Some(conn);
         Ok(())
     }
@@ -508,6 +530,8 @@ mod tests {
         assert!(!nft(&["list set inet pdnsmos_test v4"]).contains("192.0.2.1"));
         nft(&["delete set inet pdnsmos_test v6"]);
         nft(&["add set inet pdnsmos_test v6 { type ipv6_addr; flags timeout; timeout 2m; }"]);
+
+        target.retry_after = None;
 
         // An existing element close to expiry must get its full timeout back.
         nft(&["add element inet pdnsmos_test v4 { 192.0.2.1 timeout 1m30s expires 10s }"]);
