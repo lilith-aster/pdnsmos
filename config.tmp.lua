@@ -17,69 +17,46 @@ local publicResponseFilter = pdnsmos.PublicResponseFilter()
 addResponseAction(AllRule(), publicResponseFilter)
 addCacheHitResponseAction(AllRule(), publicResponseFilter)
 
-local TrivalQuery = function()
-	return AndRule({
-		RDRule(),
-		OrRule({ QTypeRule(DNSQType.A), QTypeRule(DNSQType.AAAA) }),
-	})
-end
-addAction(NotRule(TrivalQuery()), PoolAction("default"))
-addResponseAction(NotRule(TrivalQuery()), AllowResponseAction())
-
+local addressQuery = AndRule({
+	RDRule(),
+	OrRule({ QTypeRule(DNSQType.A), QTypeRule(DNSQType.AAAA) }),
+})
+addAction(NotRule(addressQuery), PoolAction("default"))
 addAction(AllRule(), pdnsmos.SetRestartableAction())
 
-addAction(pdnsmos.GeoSiteRule("steam@cn.txt"), SetTagAction("pool", "cn"))
-addAction(TagRule("pool", "cn"), SetTagAction("nextpool", "cn"))
-
-local UntagedAndRule = function(inner)
-	return AndRule({ NotRule(TagRule("pool")), NotRule(TagRule("nextpool")), inner })
+local unclassified = NotRule(TagRule("pool"))
+for _, site in ipairs({
+	{ "steam@cn.txt", "cn" },
+	{ "geolocation-cn.txt", "cn" },
+	{ "geolocation-!cn.txt", "un" },
+}) do
+	addAction(AndRule({ unclassified, pdnsmos.GeoSiteRule(site[1]) }), SetTagAction("pool", site[2]))
 end
-addAction(UntagedAndRule(pdnsmos.GeoSiteRule("geolocation-cn.txt")), SetTagAction("pool", "cn"))
-addAction(UntagedAndRule(pdnsmos.GeoSiteRule("geolocation-!cn.txt")), SetTagAction("pool", "un"))
-addAction(UntagedAndRule(AllRule()), SetTagAction("pool", "uncn"))
+addAction(unclassified, SetTagAction("pool", "uncn"))
+for _, pool in ipairs({ "cn", "un", "uncn" }) do
+	addAction(TagRule("pool", pool), PoolAction(pool))
+end
 
-addAction(TagRule("pool", "cn"), PoolAction("cn"))
-addAction(TagRule("pool", "un"), PoolAction("un"))
-addAction(TagRule("pool", "uncn"), PoolAction("uncn"))
+local cnIP = pdnsmos.GeoIPRule("cn.txt")
+local hasAddressAnswer = OrRule({
+	RecordsTypeCountRule(DNSSection.Answer, DNSQType.A, 1, 65535),
+	RecordsTypeCountRule(DNSSection.Answer, DNSQType.AAAA, 1, 65535),
+})
+local restartable = AndRule({ TagRule("restartable", "1"), NotRule(TagRule("originPool")) })
+for _, route in ipairs({ { "cn", "un" }, { "un", "uncn" }, { "uncn", "un" } }) do
+	local from, to = route[1], route[2]
+	local wrongRegion = from == "un" and cnIP or NotRule(cnIP)
+	addResponseAction(AndRule({ restartable, TagRule("pool", from),
+		OrRule({ RCodeRule(DNSRCode.SERVFAIL), AndRule({ hasAddressAnswer, wrongRegion }) }),
+	}), SetTagResponseAction("nextPool", to))
+end
 
-local markCNResponseRule, markUNResponseRule = pdnsmos.GeoIPMarkActions()
-
-addResponseAction(TagRule("nextpool", "un"), markUNResponseRule)
-addResponseAction(TagRule("nextpool"), markCNResponseRule)
-
-addResponseAction(
-	AndRule({
-		TagRule("pool", "cn"),
-		NotRule(pdnsmos.GeoIPRule("cn.txt")),
-	}),
-	SetTagResponseAction("nextpool", "un")
-)
-addResponseAction(
-	AndRule({
-		TagRule("pool", "un"),
-		pdnsmos.GeoIPRule("cn.txt"),
-	}),
-	SetTagResponseAction("nextpool", "uncn")
-)
-addResponseAction(
-	AndRule({
-		TagRule("pool", "uncn"),
-		NotRule(pdnsmos.GeoIPRule("cn.txt")),
-	}),
-	SetTagResponseAction("nextpool", "un")
-)
-
-addResponseAction(
-	TagRule("nextpool"),
-	LuaResponseAction(function(resp)
-		resp.pool = resp:getTag("nextpool")
-		resp:restart()
-		return DNSResponseAction.Drop
-	end)
-)
-
-local markAnswer = AndRule({ TagRule("pool"), RCodeRule(DNSRCode.NOERROR) })
-addResponseAction(markAnswer, markCNResponseRule)
-addResponseAction(markAnswer, markUNResponseRule)
-addCacheHitResponseAction(markAnswer, markCNResponseRule)
-addCacheHitResponseAction(markAnswer, markUNResponseRule)
+local markCN, markUN = pdnsmos.GeoIPMarkActions()
+local markAnswer = AndRule({ TagRule("pool"), NotRule(TagRule("nextPool")), RCodeRule(DNSRCode.NOERROR) })
+addResponseAction(markAnswer, markCN)
+addResponseAction(markAnswer, markUN)
+addCacheHitResponseAction(markAnswer, markCN)
+addCacheHitResponseAction(markAnswer, markUN)
+addResponseAction(NotRule(TagRule("nextPool")), AllowResponseAction())
+addResponseAction(TagRule("nextPool"), pdnsmos.Roll3TagsAction("nextPool", "pool", "originPool"))
+addResponseAction(AllRule(), pdnsmos.RestartResponseAction())

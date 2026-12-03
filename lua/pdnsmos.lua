@@ -38,16 +38,6 @@ if IsFFIEnv == nil then
     local function wrapper(s)
         return "IsFFIEnv = true\nreturn require(\"pdnsmos\")." .. s
     end
-    function serialize(val)
-        local t = type(val)
-        if t == "string" then
-            return string.format("%q", val)
-        elseif t == "number" or t == "boolean" or t == "nil" then
-            return tostring(val)
-        else
-            error("failed to serialize value")
-        end
-    end
 
     function M.AddPublicUpstream(address, hostname, name, pool, useECS)
         newServer({
@@ -149,7 +139,6 @@ else
     ffi.cdef([[
         bool dnsdist_ffi_dnsquestion_set_restartable(dnsdist_ffi_dnsquestion_t* ptr);
         void dnsdist_ffi_dnsquestion_set_tag(dnsdist_ffi_dnsquestion_t* ptr, const char *key, const char *value);
-        void my_dnsdist_ffi_action(dnsdist_ffi_dnsquestion_t* ptr);
         bool ruder_reject_public_response(dnsdist_ffi_dnsresponse_t* ptr);
         void *ruder_load_site_rule(const char *path);
         void ruder_free_site_rule(void *rule);

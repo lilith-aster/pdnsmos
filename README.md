@@ -50,3 +50,7 @@ Queries carrying client-supplied EDNS Client Subnet are refused. ECS is
 disabled by default. With `useECS = true`, the `uncn` backend receives the
 client subnet truncated to IPv4 /24 or IPv6 /56. Its packet cache is scoped
 to that pool and ECS subnet.
+
+For active monitoring of the mDNS bridge, set `mdnsCheckName` to a known
+resolvable `.local` name. With no configured probe name, dnsdist leaves the
+local bridge eligible to receive queries.

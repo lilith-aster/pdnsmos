@@ -1,15 +1,25 @@
 local PDNSMOS = require("pdnsmos")
 local settings = PDNSMOS.ConfigureListeners()
 
-POOLS = { "default", "cn", "un", "uncn" }
+local POOLS = { "default", "cn", "un", "uncn" }
 
 PDNSMOS.AddPublicUpstream("1.1.1.1:443", "cloudflare-dns.com", "cloudflare", "default")
 PDNSMOS.AddPublicUpstream("223.5.5.5:443", "dns.alidns.com", "alidns", "cn")
 PDNSMOS.AddPublicUpstream("8.8.8.8:443", "dns.google", "google", "un")
 PDNSMOS.AddPublicUpstream("8.8.4.4:443", "dns.google", "google_ecs", "uncn", settings.useECS)
 
--- .local -> avahi bridge (/config/user-data/mdns-hosts/mdns-dns-bridge), not in POOLS: no shared cache
-newServer({ address = "127.0.0.1:5300", name = "mdns", pool = "mdns", healthCheckMode = "lazy" })
+-- The mDNS bridge only serves .local names and has no packet cache.
+local mdns = newServer({
+	address = "127.0.0.1:5300",
+	name = "mdns",
+	pool = "mdns",
+	healthCheckMode = "lazy",
+	checkName = settings.mdnsCheckName or "local.",
+	mustResolve = true,
+})
+if not settings.mdnsCheckName then
+	mdns:setUp()
+end
 
 for _, pool in ipairs(POOLS) do
 	getPool(pool):setCache(newPacketCache(
@@ -28,9 +38,8 @@ end
 
 local remoteLogger = settings.logPort and newRemoteLogger("127.0.0.1:" .. settings.logPort, 5, 1024)
 local remoteLoggerOptions = {
-	serverId = "main",
+	serverID = "main",
 	exportTags = "*",
-	exportTagsKeyOnly = false,
 }
 
 local mdnsRule = SuffixMatchNodeRule("local.")
@@ -59,17 +68,13 @@ local function newSpoofServiceRule(rule, ip4, ip6)
 	end
 	table.insert(rules, {
 		"Spoof " .. name .. " NODATA",
-			rule,
-			NegativeAndSOAAction(false,
-				".", 60, "invalid.", "invalid.", 1, 3600, 600, 86400, 60,
-				{
-					aa = true,
-					soaInAuthoritySection = true,
-				}
-			)
+		rule,
+		NegativeAndSOAAction(false, ".", 60, "invalid.", "invalid.", 1, 3600, 600, 86400, 60,
+			{ aa = true, soaInAuthoritySection = true })
 	})
 	return rules
 end
+
 local function newGeositePoolRule(geoclass, pool)
 	local rule = AllRule()
 	local name = "default"
@@ -187,10 +192,10 @@ applyRules(addResponseAction, {
 })
 applyRules(addCacheHitResponseAction, {
 	markIpsetRules,
-	{ "Tag Cached Response", AllRule(), SetTagResponseAction("type", "cached")},
+	{ "Tag Cached Response", AllRule(), SetTagResponseAction("type", "cached") },
 })
 applyRules(addSelfAnsweredResponseAction, {
-	{ "Tag Spoofed Response", AllRule(), SetTagResponseAction("type", "spoofed")},
+	{ "Tag Spoofed Response", AllRule(), SetTagResponseAction("type", "spoofed") },
 })
 if remoteLogger then
 	addCacheHitResponseAction(AllRule(), RemoteLogResponseAction(remoteLogger, nil, true, remoteLoggerOptions, {}, true))

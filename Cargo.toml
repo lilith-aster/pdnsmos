@@ -15,4 +15,3 @@ libc = "0.2.183"
 netlink-sys = "0.8.8"
 nftnl-sys = { version = "0.6.4", features = ["nftnl-1-2-0"] }
 regex = "1.12.3"
-tokio = "1.50.0"
