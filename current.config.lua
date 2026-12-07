@@ -36,7 +36,9 @@ local function makeForInPoolRule(f)
 	return rules
 end
 
-local remoteLogger = settings.logPort and newRemoteLogger("127.0.0.1:" .. settings.logPort, 5, 1024)
+-- logAddress ("host:port", any reachable address) takes precedence over the loopback-only logPort.
+local logAddress = settings.logAddress or (settings.logPort and ("127.0.0.1:" .. settings.logPort))
+local remoteLogger = logAddress and newRemoteLogger(logAddress, 5, 1024)
 local remoteLoggerOptions = {
 	serverID = "main",
 	exportTags = "*",
