@@ -50,8 +50,8 @@ local trivialQueryFilter = AndRule({
 })
 
 
-local function newSpoofServiceRule(rule, ip4, ip6)
-	local name = tostring(rule)
+local function newSpoofServiceRule(rule, ip4, ip6, displayName)
+	local name = displayName or tostring(rule)
 	local tys = {}
 	local ips = {}
 	if ip4 then
@@ -116,6 +116,9 @@ for _, service in ipairs(settings.services or {}) do
 	local match = service.suffix and SuffixMatchNodeRule(service.name) or QNameRule(service.name)
 	table.insert(spoofServiceRules, newSpoofServiceRule(match, service.ipv4, service.ipv6))
 end
+-- Ad blocking: sing-geosite category-ads-all (exported to /geosite by the image build).
+-- A/AAAA get an unroutable address so clients fail fast; every other type gets NODATA.
+local adBlockRules = newSpoofServiceRule(PDNSMOS.GeoSiteRule("category-ads-all.txt"), "0.0.0.0", "::", "AdBlock")
 local geositeRules = {
 	newGeositePoolRule("steam@cn.txt", "cn"),
 	newGeositePoolRule("binance.txt", "uncn"),
@@ -165,6 +168,7 @@ if remoteLogger then
 	addAction(AllRule(), RemoteLogAction(remoteLogger, nil, remoteLoggerOptions, {}), { name = "Log Request" })
 end
 applyRules(addAction, spoofServiceRules)
+applyRules(addAction, adBlockRules)
 applyRules(addAction, {
 	{ "Route mDNS", mdnsRule, PoolAction("mdns") },
 	{ "Route Non Trivial Query", NotRule(trivialQueryFilter), PoolAction("default") },
