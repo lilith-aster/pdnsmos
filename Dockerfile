@@ -12,8 +12,8 @@ WORKDIR /work
 FROM sing-box AS downloader
 ARG GEOIP_VERSION=20261112
 ARG GEOIP_SHA256=0da32148f688ba65c0c6b2e2e0b1e6261802534819545d6fd2e3c8e71322825e
-ARG GEOSITE_VERSION=20261202092231
-ARG GEOSITE_SHA256=c53126e09c0184cd1f1b03ec0415a11f9015e3a4e5d8e5372eb0e5c30e1a55db
+ARG GEOSITE_VERSION=20261205032744
+ARG GEOSITE_SHA256=f2304a86b52987833fe999b45db0e531d9e16400194d4c31e8a1c7ec9fb396f5
 RUN wget "https://github.com/SagerNet/sing-geoip/releases/download/${GEOIP_VERSION}/geoip.db" && \
     wget "https://github.com/SagerNet/sing-geosite/releases/download/${GEOSITE_VERSION}/geosite.db" && \
     printf '%s  %s\n' "$GEOIP_SHA256" geoip.db "$GEOSITE_SHA256" geosite.db | sha256sum -c -

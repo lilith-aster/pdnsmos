@@ -10,7 +10,12 @@ on:
   push:
     branches: ["main"]
   schedule:
-    - cron: "0 0 * * 3"
+    # Daily: rebuild only when sing-geoip / sing-geosite published a new release.
+    - cron: "23 3 * * *"
+
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
 
 env:
   # Use docker.io for Docker Hub if empty
@@ -31,6 +36,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # Latest sing-geoip / sing-geosite releases. The SHA-256 comes from the
+      # release asset digest published by GitHub, so the Dockerfile still
+      # verifies the downloaded database against a pinned value.
+      - name: Resolve latest GeoIP and GeoSite releases
+        id: data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          resolve() { # <repo> <asset>
+            gh api "repos/SagerNet/$1/releases/latest" | jq -er --arg a "$2" \
+              '.tag_name, (.assets[] | select(.name == $a) | .digest | select(startswith("sha256:")) | ltrimstr("sha256:"))'
+          }
+          { read -r geoip_version; read -r geoip_sha256; } < <(resolve sing-geoip geoip.db)
+          { read -r geosite_version; read -r geosite_sha256; } < <(resolve sing-geosite geosite.db)
+          {
+            echo "geoip_version=$geoip_version"
+            echo "geoip_sha256=$geoip_sha256"
+            echo "geosite_version=$geosite_version"
+            echo "geosite_sha256=$geosite_sha256"
+          } >> "$GITHUB_OUTPUT"
 
       # Install the cosign tool except on PR
       # https://github.com/sigstore/cosign-installer
@@ -56,23 +83,49 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Scheduled runs stop here when the published image already carries the
+      # latest data releases.
+      - name: Check whether the published image is current
+        id: gate
+        if: github.event_name == 'schedule'
+        env:
+          WANT: ${{ steps.data.outputs.geoip_version }}/${{ steps.data.outputs.geosite_version }}
+        run: |
+          have=$(docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:latest" --format '{{json .Image}}' 2>/dev/null \
+            | jq -r '.config.Labels // {} | "\(.["io.pdnsmos.geoip"])/\(.["io.pdnsmos.geosite"])"' 2>/dev/null || true)
+          echo "published: ${have:-none}, latest: $WANT"
+          if [ "$have" = "$WANT" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Extract metadata (tags, labels) for Docker
       # https://github.com/docker/metadata-action
       - name: Extract Docker metadata
         id: meta
+        if: steps.gate.outputs.current != 'true'
         uses: docker/metadata-action@96383f45573cb7f253c731d3b3ab81c87ef81934 # v5.0.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value={{date 'YYYYMMDD'}},enable={{is_default_branch}}
+          labels: |
+            io.pdnsmos.geoip=${{ steps.data.outputs.geoip_version }}
+            io.pdnsmos.geosite=${{ steps.data.outputs.geosite_version }}
 
       # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
         id: build-and-push
+        if: steps.gate.outputs.current != 'true'
         uses: docker/build-push-action@0565240e2d4ab88bba5387d719585280857ece09 # v5.0.0
         with:
           context: .
+          build-args: |
+            GEOIP_VERSION=${{ steps.data.outputs.geoip_version }}
+            GEOIP_SHA256=${{ steps.data.outputs.geoip_sha256 }}
+            GEOSITE_VERSION=${{ steps.data.outputs.geosite_version }}
+            GEOSITE_SHA256=${{ steps.data.outputs.geosite_sha256 }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -85,7 +138,7 @@ jobs:
       # transparency data even for private images, pass --force to cosign below.
       # https://github.com/sigstore/cosign
       - name: Sign the published Docker image
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name != 'pull_request' && steps.gate.outputs.current != 'true' }}
         env:
           # https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-an-intermediate-environment-variable
           TAGS: ${{ steps.meta.outputs.tags }}
