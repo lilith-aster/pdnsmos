@@ -149,7 +149,33 @@ end
 
 local markCN, markUN = PDNSMOS.GeoIPMarkActions()
 local markAnswer = AndRule({ NotRule(TagRule("nextPool")), TagRule("pool"), RCodeRule(DNSRCode.NOERROR) })
+
+-- Optional steering (settings.tunnel): answer addresses of the listed GeoSite categories also
+-- go into dedicated nftables sets, so the host can route these sites through another tunnel.
+-- With ipv4Only, AAAA and HTTPS queries for these names get NODATA, so clients connect over
+-- IPv4 when the tunnel carries no IPv6.
+local tunnelQueryRules, tunnelMarkRules = {}, {}
+if settings.tunnel then
+	local tunnel = settings.tunnel
+	assert(type(tunnel.geosite) == "table" and #tunnel.geosite > 0, "tunnel.geosite must list GeoSite files")
+	assert(type(tunnel.nftset) == "string", "tunnel.nftset must be an nftset target")
+	local sites = {}
+	for _, path in ipairs(tunnel.geosite) do
+		table.insert(sites, PDNSMOS.GeoSiteRule(path))
+	end
+	local tunnelSite = #sites == 1 and sites[1] or OrRule(sites)
+	if tunnel.ipv4Only then
+		local ipv6Query = OrRule({ QTypeRule(DNSQType.AAAA), QTypeRule(DNSQType.HTTPS) })
+		tunnelQueryRules = newSpoofServiceRule(AndRule({ tunnelSite, ipv6Query }), nil, nil, "Tunnel IPv6")
+	end
+	tunnelMarkRules = {
+		{ "Mark tunnel answer addresses", AndRule({ markAnswer, tunnelSite }),
+			PDNSMOS.NftsetResponseAction(tunnel.nftset, true) },
+	}
+end
+
 local markIpsetRules = {
+	tunnelMarkRules,
 	{ "Mark CN answer addresses", markAnswer, markCN },
 	{ "Mark non-CN answer addresses", markAnswer, markUN },
 }
@@ -171,6 +197,7 @@ if remoteLogger then
 end
 applyRules(addAction, spoofServiceRules)
 applyRules(addAction, adBlockRules)
+applyRules(addAction, tunnelQueryRules)
 applyRules(addAction, {
 	{ "Route mDNS", mdnsRule, PoolAction("mdns") },
 	{ "Route Non Trivial Query", NotRule(trivialQueryFilter), PoolAction("default") },

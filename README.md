@@ -52,6 +52,21 @@ disabled by default. With `useECS = true`, the `uncn` backend receives the
 client subnet truncated to IPv4 /24 or IPv6 /56. Its packet cache is scoped
 to that pool and ECS subnet.
 
+The optional `tunnel` setting steers sites to another route. Answer addresses
+of its GeoSite categories also go into the given nftset target, in addition to
+the CN and non-CN sets. With `ipv4Only = true`, AAAA and HTTPS queries for
+these names get NODATA, so clients connect over IPv4:
+
+```lua
+tunnel = {
+    geosite = { "youtube.txt" },
+    nftset = "comment:1h:inet,geomark,ralvpn4:inet,geomark,ralvpn6",
+    ipv4Only = true,
+},
+```
+
+The host must create both sets and route the marked addresses itself.
+
 For active monitoring of the mDNS bridge, set `mdnsCheckName` to a known
 resolvable `.local` name. With no configured probe name, dnsdist leaves the
 local bridge eligible to receive queries.
