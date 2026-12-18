@@ -55,13 +55,17 @@ to that pool and ECS subnet.
 The optional `tunnel` setting steers sites to another route. Answer addresses
 of its GeoSite categories also go into the given nftset target, in addition to
 the CN and non-CN sets. With `ipv4Only = true`, AAAA and HTTPS queries for
-these names get NODATA, so clients connect over IPv4:
+these names get NODATA, so clients connect over IPv4. A client that follows a
+CNAME queries AAAA for the target name separately; list such targets in
+`ipv4OnlyNames` (exact names) to answer them with NODATA as well. Addresses are
+still marked only for queries that match the GeoSite categories.
 
 ```lua
 tunnel = {
     geosite = { "youtube.txt" },
     nftset = "comment:1h:inet,geomark,ralvpn4:inet,geomark,ralvpn6",
     ipv4Only = true,
+    ipv4OnlyNames = { "dualstack.n.sni.global.fastly.net" },
 },
 ```
 

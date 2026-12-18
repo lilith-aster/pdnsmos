@@ -153,7 +153,8 @@ local markAnswer = AndRule({ NotRule(TagRule("nextPool")), TagRule("pool"), RCod
 -- Optional steering (settings.tunnel): answer addresses of the listed GeoSite categories also
 -- go into dedicated nftables sets, so the host can route these sites through another tunnel.
 -- With ipv4Only, AAAA and HTTPS queries for these names get NODATA, so clients connect over
--- IPv4 when the tunnel carries no IPv6.
+-- IPv4 when the tunnel carries no IPv6. Clients that follow a CNAME query AAAA for its target
+-- separately, so ipv4OnlyNames lists those targets (exact names) to answer with NODATA as well.
 local tunnelQueryRules, tunnelMarkRules = {}, {}
 if settings.tunnel then
 	local tunnel = settings.tunnel
@@ -166,7 +167,16 @@ if settings.tunnel then
 	local tunnelSite = #sites == 1 and sites[1] or OrRule(sites)
 	if tunnel.ipv4Only then
 		local ipv6Query = OrRule({ QTypeRule(DNSQType.AAAA), QTypeRule(DNSQType.HTTPS) })
-		tunnelQueryRules = newSpoofServiceRule(AndRule({ tunnelSite, ipv6Query }), nil, nil, "Tunnel IPv6")
+		local ipv4Names = tunnelSite
+		if tunnel.ipv4OnlyNames then
+			assert(type(tunnel.ipv4OnlyNames) == "table", "tunnel.ipv4OnlyNames must list domain names")
+			local names = newDNSNameSet()
+			for _, name in ipairs(tunnel.ipv4OnlyNames) do
+				names:add(newDNSName(name))
+			end
+			ipv4Names = OrRule({ tunnelSite, QNameSetRule(names) })
+		end
+		tunnelQueryRules = newSpoofServiceRule(AndRule({ ipv4Names, ipv6Query }), nil, nil, "Tunnel IPv6")
 	end
 	tunnelMarkRules = {
 		{ "Mark tunnel answer addresses", AndRule({ markAnswer, tunnelSite }),
